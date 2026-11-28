@@ -6,7 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-11-29
+
 ### Security
+- `POST /api/v1/auth/logout` now honors `auth.token_delivery_mode` (`cookie_only`, `dual`,
+  `header_only`) via `uses_cookie_delivery` rather than requiring `X-Client-Type: web`,
+  allowing `cookie_only` clients to revoke sessions and clear `__Host-*` cookies.
+- `LoginUseCase` no longer resets the IP-wide `login_ip` rate-limit window on a successful
+  login, preventing an attacker with one valid account from interleaving valid logins to
+  bypass IP rate limiting (password spraying).
 - Enabling or disabling MFA now revokes every other session (the use cases were never
   wired to the session repository in production); disabling MFA also works for
   passwordless accounts via the TOTP fallback.
