@@ -523,17 +523,6 @@ impl SessionRepository for MockSessionRepository {
         Ok(None)
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(session) = sessions.get_mut(id) {
-            session.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,
@@ -1874,9 +1863,11 @@ async fn test_user_profile_use_cases() -> TestResult {
     assert_eq!(profile.email, "eve@example.com");
     assert_eq!(profile.username, None);
 
-    let update_profile = UpdateProfileUseCase::new(user_repo.clone());
+    let update_profile = UpdateProfileUseCase::new(user_repo.clone(), EventBus::new(16).0);
     let updated = update_profile
         .execute(UpdateProfileCommand {
+            ip_address: None,
+            user_agent: None,
             user_id,
             username: Some("eve_online".to_owned()),
             request_id: RequestId::new(),
@@ -4115,9 +4106,11 @@ async fn test_profile_update_preserves_suspended_status_and_lockout() -> TestRes
     user_repo.update(&user).await?;
 
     // Execute profile update
-    let update_uc = UpdateProfileUseCase::new(user_repo.clone());
+    let update_uc = UpdateProfileUseCase::new(user_repo.clone(), EventBus::new(16).0);
     let res = update_uc
         .execute(UpdateProfileCommand {
+            ip_address: None,
+            user_agent: None,
             user_id,
             username: Some("updated_name".to_string()),
             request_id: RequestId::new(),
@@ -4231,6 +4224,150 @@ async fn test_mfa_enable_atomic_synchronization() -> TestResult {
     let post_disable_mfa = user_repo.find_mfa(&user_id).await?;
     assert!(post_disable_mfa.is_none());
 
+    Ok(())
+}
+
+/// Client-presented WebSocket tickets are screened before they can become part of a cache key.
+#[tokio::test]
+async fn test_ws_ticket_verification_rejects_oversized_or_malformed_tickets_without_touching_the_store()
+-> TestResult {
+    use korgan::application::use_cases::auth::VerifyWsTicketUseCase;
+    use korgan::ports::cache::WsTicketPayload;
+
+    let store = Arc::new(MockTokenStore::default());
+    // A key-shaped value that *is* stored: if the screening were missing it would be consumed.
+    store
+        .save_ws_ticket(
+            "bad:ticket",
+            &WsTicketPayload::new("u", "s", "user"),
+            Duration::from_secs(15).as_secs(),
+        )
+        .await?;
+    let uc = VerifyWsTicketUseCase::new(store.clone());
+
+    for bad in ["bad:ticket", &"a".repeat(129), "spa ce", "new\nline", "ünï"] {
+        assert!(
+            matches!(uc.execute(bad).await, Err(AppError::TokenInvalid)),
+            "{bad:?} must be rejected"
+        );
+    }
+    assert!(
+        store.consume_ws_ticket("bad:ticket").await?.is_some(),
+        "a rejected ticket must not have been consumed"
+    );
+    Ok(())
+}
+
+/// Changing the username is a profile mutation: it must leave an audit entry with the request
+/// context (and not the username itself).
+#[tokio::test]
+async fn test_username_change_is_audited_with_request_context() -> TestResult {
+    use korgan::application::workers::AppEvent;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let (event_bus, mut rx) = EventBus::new(16);
+    let mut user = User::new(EmailAddress::parse("rename@example.com")?, None, None);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let request_id = RequestId::new();
+    UpdateProfileUseCase::new(user_repo.clone(), event_bus)
+        .execute(UpdateProfileCommand {
+            user_id: user.id,
+            username: Some("brand_new_name".to_owned()),
+            ip_address: Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7))),
+            user_agent: Some("agent/1.0".to_owned()),
+            request_id,
+        })
+        .await?;
+
+    let mut found = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::LogAudit(entry) = event
+            && entry.event_type == "profile_updated"
+        {
+            found = Some(entry);
+        }
+    }
+    let entry = found.ok_or("missing profile_updated audit entry")?;
+    assert_eq!(entry.user_id, Some(user.id));
+    assert_eq!(
+        entry.actor_ip,
+        Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)))
+    );
+    assert_eq!(entry.user_agent.as_deref(), Some("agent/1.0"));
+    assert_eq!(entry.request_id, request_id);
+    assert!(
+        !entry.metadata.to_string().contains("brand_new_name"),
+        "the new username must not be copied into the audit metadata"
+    );
+    Ok(())
+}
+
+/// HIBP client that counts how often it is consulted.
+#[derive(Default, Debug)]
+struct CountingHibp {
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl HibpClient for CountingHibp {
+    async fn is_password_breached(&self, _password: &RawPassword) -> Result<bool, PortError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(false)
+    }
+}
+
+/// An unauthenticated caller with a bogus reset token must not be able to make the
+/// service call the HIBP API.
+#[tokio::test]
+async fn test_reset_checks_the_token_before_calling_hibp() -> TestResult {
+    use korgan::application::use_cases::password::ResetPasswordUseCase;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let hibp = Arc::new(CountingHibp::default());
+    let (event_bus, _rx) = EventBus::new(100);
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+
+    let mut user = User::new(EmailAddress::parse("peek@example.com")?, None, None);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let uc = ResetPasswordUseCase::new(
+        user_repo,
+        Arc::new(MockSessionRepository::default()),
+        hasher,
+        token_store.clone(),
+        hibp.clone(),
+        event_bus,
+        5,
+    );
+    let command = |token: &str| ResetPasswordCommand {
+        token: token.to_owned(),
+        new_password: "BrandNewPassword456!".to_owned(),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    };
+
+    // Bogus token: rejected without any outbound HIBP call.
+    assert!(matches!(
+        uc.execute(command("not-a-real-token")).await,
+        Err(AppError::TokenInvalid)
+    ));
+    assert_eq!(hibp.calls.load(Ordering::SeqCst), 0);
+
+    // Valid token: HIBP is consulted exactly once and the reset succeeds.
+    token_store
+        .set_token(
+            &format!("reset_password:{}", token_utils::hash_token("good-token")),
+            &user.id.to_string(),
+            Duration::from_secs(3600),
+        )
+        .await?;
+    uc.execute(command("good-token")).await?;
+    assert_eq!(hibp.calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
 

@@ -204,7 +204,7 @@ impl User {
     ) {
         self.failed_login_attempts = self.failed_login_attempts.saturating_add(1);
         if self.failed_login_attempts >= max_attempts {
-            self.locked_until = Some(now + lockout_duration);
+            self.locked_until = Some(crate::domain::time::saturating_add(now, lockout_duration));
         }
         self.updated_at = now;
     }
@@ -254,7 +254,7 @@ impl User {
     #[inline]
     pub fn schedule_deletion(&mut self, grace_period: Duration, now: DateTime<Utc>) {
         self.status = AccountStatus::PendingDeletion;
-        self.deletion_scheduled_at = Some(now + grace_period);
+        self.deletion_scheduled_at = Some(crate::domain::time::saturating_add(now, grace_period));
         self.updated_at = now;
     }
 
@@ -396,6 +396,15 @@ mod tests {
         assert_eq!(user.status, AccountStatus::Active);
         assert!(user.can_login(now).is_ok());
 
+        Ok(())
+    }
+
+    #[test]
+    fn absurd_lockout_duration_saturates_instead_of_panicking() -> TestResult {
+        let now = Utc::now();
+        let mut user = User::new(EmailAddress::parse("panic@example.com")?, None, None);
+        user.record_failed_login(1, Duration::MAX, now);
+        assert_eq!(user.locked_until, Some(DateTime::<Utc>::MAX_UTC));
         Ok(())
     }
 }

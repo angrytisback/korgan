@@ -455,7 +455,7 @@ impl UserRepository for PostgresUserRepository {
         let mut conn = self.conn().await?;
         let user_uuid = mfa.user_id.to_uuid();
 
-        sqlx::query(
+        let result = sqlx::query(
             r#"
             INSERT INTO user_mfa (
                 user_id,
@@ -475,6 +475,9 @@ impl UserRepository for PostgresUserRepository {
                 backup_code_hashes = EXCLUDED.backup_code_hashes,
                 verified_at = EXCLUDED.verified_at,
                 updated_at = EXCLUDED.updated_at
+            -- Only an unverified (pending) enrolment may be created or updated here; a
+            -- verified factor is never rewritten by this method.
+            WHERE user_mfa.verified_at IS NULL
             "#,
         )
         .bind(user_uuid)
@@ -488,6 +491,11 @@ impl UserRepository for PostgresUserRepository {
         .await
         .map_err(|e| Self::map_sqlx_error(e, "save_mfa"))?;
 
+        if result.rows_affected() == 0 {
+            return Err(PortError::conflict(
+                "an active MFA factor already exists; disable it before enrolling a new one",
+            ));
+        }
         Ok(())
     }
 

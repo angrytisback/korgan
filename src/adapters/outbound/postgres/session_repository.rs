@@ -413,32 +413,6 @@ impl SessionRepository for PostgresSessionRepository {
         row.map(Session::try_from).transpose()
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut conn = self.conn().await?;
-        let session_id = id.to_uuid();
-
-        let result = sqlx::query!(
-            r#"
-            UPDATE sessions SET
-                revoked_at = NOW(),
-                revoke_reason = $2
-            WHERE id = $1 AND revoked_at IS NULL
-            "#,
-            session_id,
-            reason
-        )
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "revoke_by_id"))?;
-
-        if result.rows_affected() > 0 {
-            metrics::gauge!("korgan_active_sessions_gauge")
-                .decrement(result.rows_affected() as f64);
-        }
-
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,

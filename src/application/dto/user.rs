@@ -52,6 +52,12 @@ pub struct UpdateProfileCommand {
     ))]
     pub username: Option<String>,
 
+    /// Client IP address (audit context).
+    pub ip_address: Option<std::net::IpAddr>,
+
+    /// Client User-Agent header (audit context).
+    pub user_agent: Option<String>,
+
     /// Correlation request identifier.
     pub request_id: RequestId,
 }
@@ -167,4 +173,7 @@ pub struct UserDataExportResult {
     pub oauth_accounts: Vec<ExportedOAuthAccount>,
     /// Security audit log entries associated with the user.
     pub audit_logs: Vec<ExportedAuditLog>,
+    /// `true` when a listing was cut at the per-kind record cap, i.e. the bundle is
+    /// incomplete. An export never drops data silently.
+    pub truncated: bool,
 }

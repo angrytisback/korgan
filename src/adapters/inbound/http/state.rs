@@ -470,7 +470,7 @@ fn build_session_user_admin_use_cases(
     );
 
     let get_profile = GetProfileUseCase::new(ports.user_repo.clone());
-    let update_profile = UpdateProfileUseCase::new(ports.user_repo.clone());
+    let update_profile = UpdateProfileUseCase::new(ports.user_repo.clone(), event_bus.clone());
     let schedule_deletion = ScheduleDeletionUseCase::new(
         ports.user_repo.clone(),
         ports.session_repo.clone(),

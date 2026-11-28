@@ -254,7 +254,7 @@ impl RefreshSessionUseCase {
         let access_token = match self.token_signer.sign_access_token(&claims) {
             Ok(token) => token,
             Err(error) => {
-                discard_unissued_session(self.session_repo.as_ref(), new_session.id).await;
+                discard_unissued_session(self.session_repo.as_ref(), &new_session).await;
                 return Err(error.into());
             }
         };

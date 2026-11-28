@@ -10,6 +10,9 @@ use crate::domain::value_objects::{SessionId, UserId};
 use crate::ports::cache::{TokenStore, WsTicketPayload};
 use crate::ports::repositories::{SessionRepository, UserRepository};
 
+/// Upper bound for a client-presented WebSocket ticket (genuine ones are 43 characters).
+const MAX_WS_TICKET_LEN: usize = 128;
+
 /// Use case to verify and atomically consume a WebSocket ticket.
 #[derive(Clone)]
 pub struct VerifyWsTicketUseCase {
@@ -56,7 +59,15 @@ impl VerifyWsTicketUseCase {
     /// or if its session or user account is revoked/inactive.
     pub async fn execute(&self, ticket: &str) -> Result<WsTicketPayload, AppError> {
         let trimmed = ticket.trim();
-        if trimmed.is_empty() {
+        // Genuine tickets are 43 base64url characters. The raw value becomes part of a cache
+        // key, so reject anything empty, oversized or outside the base64url alphabet before
+        // it can reach the store (no key-namespace tricks, no multi-megabyte keys).
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_WS_TICKET_LEN
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(AppError::TokenInvalid);
         }
 

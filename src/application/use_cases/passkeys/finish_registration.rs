@@ -67,14 +67,24 @@ impl FinishPasskeyRegistrationUseCase {
         cmd.validate()?;
 
         let cache_key = format!("passkey:reg:{user_id}:{}", cmd.challenge_id);
-        let state_json = self
-            .token_store
-            .get_and_delete(&cache_key)
-            .await?
-            .ok_or(DomainError::ChallengeExpired)?;
-
-        let reg_state: PasskeyRegistration =
-            serde_json::from_str(&state_json).map_err(|_| DomainError::ChallengeExpired)?;
+        let state_json = self.token_store.get_and_delete(&cache_key).await?;
+        let reg_state = state_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<PasskeyRegistration>(json).ok());
+        let Some(reg_state) = reg_state else {
+            self.event_bus
+                .record_audit(AuditLog::new(
+                    Some(user_id),
+                    actor_ip,
+                    user_agent,
+                    request_id,
+                    audit_events::PASSKEY_REGISTERED,
+                    AuditEventStatus::Failure,
+                    serde_json::json!({ "reason": "challenge missing, expired or already used" }),
+                ))
+                .await;
+            return Err(DomainError::ChallengeExpired.into());
+        };
 
         let webauthn = self.webauthn_service.clone();
         let credential = cmd.credential;

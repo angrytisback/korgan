@@ -238,17 +238,6 @@ impl SessionRepository for MockSessionRepo {
         Ok(None)
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut lock = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(session) = lock.get_mut(id) {
-            session.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,
@@ -1608,7 +1597,7 @@ async fn test_step_up_revoked_session_returns_401_even_with_stale_auth_time() ->
     // Now explicitly revoke the session
     harness
         .session_repo
-        .revoke_by_id(&session_id, "test revocation")
+        .revoke_by_id_and_user_id(&session_id, &user_id, "test revocation")
         .await?;
 
     // Generate token with stale auth_time (16 minutes ago)

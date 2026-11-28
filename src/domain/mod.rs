@@ -5,6 +5,7 @@
 
 pub mod entities;
 pub mod errors;
+pub mod time;
 pub mod value_objects;
 
 pub use entities::{

@@ -389,17 +389,6 @@ impl SessionRepository for TestPasskeySessionRepo {
             .cloned())
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut lock = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(s) = lock.get_mut(id) {
-            s.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn replace_atomic(&self, _token_hash: &str) -> Result<Option<Session>, PortError> {
         Ok(None)
     }

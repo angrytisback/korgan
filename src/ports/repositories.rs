@@ -75,7 +75,11 @@ pub trait UserRepository: Send + Sync + 'static {
     /// Retrieves MFA configuration for a user.
     async fn find_mfa(&self, user_id: &UserId) -> Result<Option<UserMfa>, PortError>;
 
-    /// Creates or updates MFA configuration for a user.
+    /// Creates or updates an **unverified** (pending) MFA enrolment for a user.
+    ///
+    /// Implementations must never rewrite an already-verified factor: that case returns
+    /// [`PortError::Conflict`] so a protected account's TOTP secret / backup codes can only
+    /// change through an explicit disable followed by a fresh enrolment.
     async fn save_mfa(&self, mfa: &UserMfa) -> Result<(), PortError>;
 
     /// Atomically persists or updates MFA configuration in `user_mfa` and marks `users.mfa_enabled = true`
@@ -353,16 +357,6 @@ pub trait SessionRepository: Send + Sync + 'static {
 
     /// Updates an existing session (e.g. `is_replaced`, `last_active_at`, revocation).
     async fn update(&self, session: &Session) -> Result<(), PortError>;
-
-    /// Revokes a single session by its identifier alone.
-    ///
-    /// # Security
-    ///
-    /// Performs **no ownership check**: a caller that derives `id` from client input
-    /// would let any user revoke any other user's session (IDOR/BOLA). Use
-    /// [`Self::revoke_by_id_and_user_id`] for user-initiated revocation; this method is
-    /// reserved for trusted internal flows that already hold the owning user's identity.
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError>;
 
     /// Revokes a single session by its identifier and owner user ID (defense-in-depth against IDOR/BOLA).
     async fn revoke_by_id_and_user_id(

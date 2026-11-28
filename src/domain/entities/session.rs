@@ -89,7 +89,7 @@ impl Session {
             ip_address,
             is_replaced: false,
             last_active_at: now,
-            expires_at: now + ttl,
+            expires_at: crate::domain::time::saturating_add(now, ttl),
             revoked_at: None,
             revoke_reason: None,
             created_at: now,
@@ -168,7 +168,7 @@ impl Session {
             ip_address,
             is_replaced: false,
             last_active_at: now,
-            expires_at: now + ttl,
+            expires_at: crate::domain::time::saturating_add(now, ttl),
             revoked_at: None,
             revoke_reason: None,
             created_at: self.created_at,
@@ -312,5 +312,18 @@ mod tests {
         // Clock skew beyond -1 second rejected
         let skew_too_early = now - Duration::seconds(2);
         assert!(!session.is_replaced_within_grace(skew_too_early, grace));
+    }
+
+    #[test]
+    fn session_with_an_absurd_ttl_saturates_instead_of_panicking() {
+        let session = Session::new(
+            UserId::new(),
+            "hash".to_owned(),
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            None,
+            None,
+            Duration::MAX,
+        );
+        assert_eq!(session.expires_at, DateTime::<Utc>::MAX_UTC);
     }
 }

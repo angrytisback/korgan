@@ -56,7 +56,12 @@ pub fn active_shielded_tasks() -> usize {
 /// Waits for all currently in-flight shielded background tasks to drain, up to `timeout`.
 /// Returns `true` if all tasks drained cleanly, or `false` if the timeout elapsed.
 pub async fn wait_for_shielded_tasks(timeout: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
+    // `Instant + Duration` panics on overflow and `timeout` is configuration-derived:
+    // saturate to a far-future deadline instead.
+    let start = tokio::time::Instant::now();
+    let deadline = start
+        .checked_add(timeout)
+        .unwrap_or_else(|| start + Duration::from_secs(30 * 365 * 24 * 3_600));
     loop {
         let notified = SHIELDED_DRAIN_NOTIFY.notified();
         tokio::pin!(notified);
@@ -128,5 +133,17 @@ where
             "shielded background task failed",
             join_err,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_with_an_absurd_timeout_does_not_panic() {
+        // No shielded tasks are in flight, so this returns immediately; the point is that the
+        // deadline arithmetic saturates instead of overflowing `Instant`.
+        assert!(wait_for_shielded_tasks(Duration::MAX).await);
     }
 }

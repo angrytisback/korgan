@@ -6,6 +6,8 @@ use validator::Validate;
 
 use crate::application::dto::{GetProfileQuery, UpdateProfileCommand, UserProfileResult};
 use crate::application::error::AppError;
+use crate::application::workers::EventBus;
+use crate::domain::entities::{AuditEventStatus, AuditLog, audit_events};
 use crate::domain::value_objects::Username;
 use crate::ports::repositories::UserRepository;
 
@@ -59,6 +61,7 @@ impl GetProfileUseCase {
 #[derive(Clone)]
 pub struct UpdateProfileUseCase {
     user_repo: Arc<dyn UserRepository>,
+    event_bus: EventBus,
 }
 
 impl std::fmt::Debug for UpdateProfileUseCase {
@@ -70,8 +73,11 @@ impl std::fmt::Debug for UpdateProfileUseCase {
 impl UpdateProfileUseCase {
     /// Creates a new [`UpdateProfileUseCase`].
     #[must_use]
-    pub fn new(user_repo: Arc<dyn UserRepository>) -> Self {
-        Self { user_repo }
+    pub fn new(user_repo: Arc<dyn UserRepository>, event_bus: EventBus) -> Self {
+        Self {
+            user_repo,
+            event_bus,
+        }
     }
 
     /// Updates username and other profile attributes.
@@ -102,8 +108,27 @@ impl UpdateProfileUseCase {
             return Err(AppError::Conflict);
         }
 
-        self.user_repo
-            .update_username(&cmd.user_id, uname.as_ref())
+        // The change and its audit entry commit together; the entry records the new value's
+        // presence, not the value itself (usernames can be PII-adjacent), plus request context.
+        let audit = AuditLog::new(
+            Some(cmd.user_id),
+            cmd.ip_address,
+            cmd.user_agent.clone(),
+            cmd.request_id,
+            audit_events::PROFILE_UPDATED,
+            AuditEventStatus::Success,
+            serde_json::json!({ "field": "username", "cleared": uname.is_none() }),
+        );
+        self.event_bus
+            .audited(
+                async {
+                    self.user_repo
+                        .update_username(&cmd.user_id, uname.as_ref())
+                        .await?;
+                    Ok::<(), AppError>(())
+                },
+                audit,
+            )
             .await?;
 
         // Re-query fresh user to guarantee UserProfileResult reflects true database state

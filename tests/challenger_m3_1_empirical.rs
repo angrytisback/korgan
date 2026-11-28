@@ -162,9 +162,6 @@ impl SessionRepository for StubSessionRepo {
     async fn update(&self, _session: &Session) -> Result<(), PortError> {
         Ok(())
     }
-    async fn revoke_by_id(&self, _id: &SessionId, _reason: &str) -> Result<(), PortError> {
-        Ok(())
-    }
     async fn revoke_by_id_and_user_id(
         &self,
         _id: &SessionId,

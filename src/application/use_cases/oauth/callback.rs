@@ -24,6 +24,9 @@ use crate::ports::cache::TokenStore;
 use crate::ports::repositories::{OAuthAccountRepository, SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, OAuthProfile, OAuthProviderPort, TokenSigner};
 
+/// Upper bound for the client-echoed OAuth `state` (genuine values are 43 characters).
+const MAX_OAUTH_STATE_LEN: usize = 128;
+
 /// Processes an external `OAuth2` callback, establishing user authentication.
 #[derive(Clone)]
 pub struct OAuthCallbackUseCase {
@@ -218,10 +221,24 @@ impl OAuthCallbackUseCase {
             ))
         });
 
-        let state_key = format!("oauth:state:{}:{}", cmd.provider.as_str(), cmd.state);
+        // The raw state becomes part of a cache key. Genuine states are 43 base64url
+        // characters; anything else cannot exist in the store, so it is refused without
+        // building a key from attacker-controlled bytes (no namespace tricks, no huge keys).
+        let state_is_well_formed = cmd.state.len() <= MAX_OAUTH_STATE_LEN
+            && !cmd.state.is_empty()
+            && cmd
+                .state
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+
         // Anti-replay: the state record (which carries the PKCE code_verifier)
         // is atomically fetched-and-deleted unconditionally on any callback attempt.
-        let code_verifier = self.token_store.get_and_delete(&state_key).await?;
+        let code_verifier = if state_is_well_formed {
+            let state_key = format!("oauth:state:{}:{}", cmd.provider.as_str(), cmd.state);
+            self.token_store.get_and_delete(&state_key).await?
+        } else {
+            None
+        };
         let is_valid = cookie_matches && code_verifier.is_some();
 
         if !is_valid {
@@ -446,7 +463,7 @@ impl OAuthCallbackUseCase {
         let access_token = match self.token_signer.sign_access_token(&claims) {
             Ok(token) => token,
             Err(error) => {
-                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                discard_unissued_session(self.session_repo.as_ref(), &session).await;
                 return Err(error.into());
             }
         };

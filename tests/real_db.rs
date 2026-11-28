@@ -1121,6 +1121,21 @@ async fn enable_mfa_never_replaces_an_already_verified_factor() -> TestResult {
     let stored = users.find_mfa(&user.id).await?.ok_or("mfa missing")?;
     assert_eq!(stored.totp_secret_ciphertext, b"first-secret".to_vec());
 
+    // `save_mfa` shares the guarantee: it must not rewrite the verified factor either.
+    let mut third = UserMfa::new(
+        user.id,
+        b"third-secret".to_vec(),
+        [3u8; 12],
+        vec!["h3".to_owned()],
+    );
+    third.verified_at = Some(chrono::Utc::now());
+    assert!(matches!(
+        users.save_mfa(&third).await,
+        Err(PortError::Conflict { .. })
+    ));
+    let stored = users.find_mfa(&user.id).await?.ok_or("mfa missing")?;
+    assert_eq!(stored.totp_secret_ciphertext, b"first-secret".to_vec());
+
     // After an explicit disable a fresh enrolment is allowed again.
     users.delete_mfa(&user.id).await?;
     users.enable_mfa(&second).await?;

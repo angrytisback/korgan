@@ -122,6 +122,8 @@ pub mod audit_events {
     pub const PASSKEY_LOGIN: &str = "passkey_login";
     /// Passkey removed by user.
     pub const PASSKEY_DELETED: &str = "passkey_deleted";
+    /// Profile attribute (username) changed by the account owner.
+    pub const PROFILE_UPDATED: &str = "profile_updated";
 }
 
 /// Immutable security audit log entry.

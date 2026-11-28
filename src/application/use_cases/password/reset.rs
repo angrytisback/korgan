@@ -76,6 +76,17 @@ impl ResetPasswordUseCase {
 
         let raw_password = RawPassword::new(&cmd.new_password)?;
 
+        let token_hash = hash_token(&cmd.token);
+        let key = format!("reset_password:{token_hash}");
+
+        // Cheap, non-consuming existence check first: an unauthenticated caller with a bogus
+        // token must not be able to trigger an outbound HIBP request (resource amplification
+        // against the third party and our own connection budget). The token is only consumed
+        // after the breach screening so a rejected password does not burn a valid link.
+        if self.token_store.get_token(&key).await?.is_none() {
+            return Err(AppError::TokenInvalid);
+        }
+
         if self.hibp_client.is_password_breached(&raw_password).await? {
             return Err(AppError::Validation(vec![FieldViolation::new(
                 "new_password",
@@ -83,10 +94,8 @@ impl ResetPasswordUseCase {
             )]));
         }
 
-        let token_hash = hash_token(&cmd.token);
-        let key = format!("reset_password:{token_hash}");
-
-        // Single-use: atomically retrieve and delete token
+        // Single-use: atomically retrieve and delete token (the authoritative check; a
+        // concurrent redemption between the peek above and here still loses).
         let Some(user_id_str) = self.token_store.get_and_delete(&key).await? else {
             return Err(AppError::TokenInvalid);
         };

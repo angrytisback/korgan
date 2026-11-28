@@ -417,17 +417,6 @@ impl SessionRepository for OAuthTestSessionRepo {
         Ok(None)
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(session) = sessions.get_mut(id) {
-            session.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,
@@ -1517,6 +1506,75 @@ async fn test_oauth_login_on_mfa_protected_account_returns_an_mfa_challenge() ->
             .map_err(|e| e.to_string())?
             .is_empty(),
         "no session may exist before the second factor is verified"
+    );
+    Ok(())
+}
+
+/// A client-echoed `state` that is not shaped like a genuine one (43 base64url chars) must be
+/// refused outright, even if a record exists under the key it would build.
+#[tokio::test]
+async fn test_oauth_callback_refuses_malformed_state_values() -> TestResult {
+    let ctx = setup_app().await?;
+
+    // A genuine authorisation request gives us a verifier the mock IdP will accept.
+    let res = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/auth/oauth/github/url")
+            .body(Body::empty())?,
+    )
+    .await?;
+    let genuine: OAuthUrlResponse = json_body(res).await?;
+    let verifier = ctx
+        .token_store
+        .tokens
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&format!("oauth:state:github:{}", genuine.state))
+        .cloned()
+        .ok_or("genuine state record missing")?;
+
+    ctx.github_provider.register_profile(
+        "code-malformed",
+        OAuthProfile {
+            provider: OAuthProvider::GitHub,
+            provider_user_id: "github-id-malformed".to_owned(),
+            email: EmailAddress::parse("malformed.state@example.com")?,
+            name: None,
+        },
+    )?;
+
+    for bad_state in ["bad:state", &"a".repeat(129)] {
+        // Plant the *valid* verifier exactly where a naive key construction would look: only
+        // the shape screening stands between this request and a successful login.
+        ctx.token_store
+            .set_token(
+                &format!("oauth:state:github:{bad_state}"),
+                &verifier,
+                std::time::Duration::from_secs(300),
+            )
+            .await?;
+
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/api/v1/auth/oauth/github/callback?code=code-malformed&state={}",
+                bad_state.replace(':', "%3A")
+            ))
+            .header("Cookie", format!("__Host-oauth_state={bad_state}"))
+            .body(Body::empty())?;
+        let res = send_request(&ctx.app, req).await?;
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "state {bad_state:?} must be refused"
+        );
+    }
+    assert_eq!(
+        ctx.user_repo.count_all().await?,
+        0,
+        "no account may be created"
     );
     Ok(())
 }

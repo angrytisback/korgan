@@ -209,7 +209,7 @@ impl VerifyMfaLoginUseCase {
     ) -> Result<(), AppError> {
         let lockout_chrono = chrono::Duration::from_std(self.lockout_duration)
             .map_err(|e| AppError::internal("invalid lockout duration configuration", e))?;
-        let lockout_until = now + lockout_chrono;
+        let lockout_until = crate::domain::time::saturating_add(now, lockout_chrono);
         // The failed-attempt counter (and lockout) and its audit entry commit
         // in ONE transaction.
         let _ = self
@@ -321,7 +321,7 @@ impl VerifyMfaLoginUseCase {
         let access_token = match self.token_signer.sign_access_token(&claims) {
             Ok(token) => token,
             Err(error) => {
-                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                discard_unissued_session(self.session_repo.as_ref(), &session).await;
                 return Err(error.into());
             }
         };

@@ -486,7 +486,7 @@ impl RetentionGcWorker {
         let now = Utc::now();
         let cutoff_chrono = chrono::Duration::from_std(self.unverified_retention)
             .unwrap_or_else(|_| chrono::Duration::days(7));
-        let cutoff = now - cutoff_chrono;
+        let cutoff = crate::domain::time::saturating_sub(now, cutoff_chrono);
 
         match self
             .user_repo

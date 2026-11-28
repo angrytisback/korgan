@@ -182,14 +182,26 @@ impl FinishPasskeyLoginUseCase {
     ) -> Result<(Passkey, WebauthnPasskey), AppError> {
         // 1. Atomically consume challenge state
         let cache_key = format!("passkey:login:{challenge_id}");
-        let state_json = self
-            .token_store
-            .get_and_delete(&cache_key)
-            .await?
-            .ok_or(DomainError::ChallengeExpired)?;
-
-        let auth_state: DiscoverableAuthentication =
-            serde_json::from_str(&state_json).map_err(|_| DomainError::ChallengeExpired)?;
+        let state_json = self.token_store.get_and_delete(&cache_key).await?;
+        let auth_state = state_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<DiscoverableAuthentication>(json).ok());
+        let Some(auth_state) = auth_state else {
+            // Replayed, expired or fabricated challenge ids are exactly what a probing
+            // client produces: leave a trace instead of failing silently.
+            self.event_bus
+                .record_audit(AuditLog::new(
+                    None,
+                    Some(ip_address),
+                    user_agent.map(str::to_owned),
+                    request_id,
+                    audit_events::PASSKEY_LOGIN,
+                    AuditEventStatus::Failure,
+                    serde_json::json!({ "reason": "challenge missing, expired or already used" }),
+                ))
+                .await;
+            return Err(DomainError::ChallengeExpired.into());
+        };
 
         // 2. Identify candidate passkey by raw credential ID
         let maybe_passkey = self
@@ -327,7 +339,7 @@ impl FinishPasskeyLoginUseCase {
         let access_token = match self.token_signer.sign_access_token(&claims) {
             Ok(token) => token,
             Err(error) => {
-                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                discard_unissued_session(self.session_repo.as_ref(), &session).await;
                 return Err(error.into());
             }
         };

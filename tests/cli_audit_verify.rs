@@ -308,9 +308,6 @@ impl SessionRepository for CliTestSessionRepo {
     ) -> Result<Option<Session>, PortError> {
         Ok(None)
     }
-    async fn revoke_by_id(&self, _id: &SessionId, _r: &str) -> Result<(), PortError> {
-        Ok(())
-    }
     async fn revoke_by_id_and_user_id(
         &self,
         _id: &SessionId,

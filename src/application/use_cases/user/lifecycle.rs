@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use chrono::{Duration, Utc};
+use chrono::Utc;
 
 use crate::application::dto::{
     CancelDeletionCommand, DeletionScheduledResult, ExportUserDataCommand, ExportedAuditLog,
@@ -73,7 +73,13 @@ impl ScheduleDeletionUseCase {
         cmd: ScheduleDeletionCommand,
     ) -> Result<DeletionScheduledResult, AppError> {
         let now = Utc::now();
-        let scheduled_at = now + Duration::days(i64::from(self.grace_days));
+        let grace = crate::domain::time::try_days(i64::from(self.grace_days)).ok_or_else(|| {
+            AppError::internal(
+                "account deletion grace period is out of range",
+                "grace_days exceeds the representable duration",
+            )
+        })?;
+        let scheduled_at = crate::domain::time::saturating_add(now, grace);
 
         let audit = AuditLog::new(
             Some(cmd.user_id),
@@ -218,6 +224,35 @@ pub struct ExportUserDataUseCase {
     event_bus: EventBus,
 }
 
+/// Collects every page of a paginated listing, up to `max_records`.
+///
+/// Returns the records and whether the listing was cut at the cap (so the export can say so
+/// instead of silently omitting data).
+async fn collect_pages<T, F, Fut>(
+    page_size: u32,
+    max_records: usize,
+    mut fetch: F,
+) -> Result<(Vec<T>, bool), crate::ports::errors::PortError>
+where
+    F: FnMut(u32, u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<T>, crate::ports::errors::PortError>>,
+{
+    let mut out: Vec<T> = Vec::new();
+    let mut offset: u64 = 0;
+    loop {
+        let page = fetch(page_size, offset).await?;
+        let received = page.len();
+        out.extend(page);
+        if received < usize::try_from(page_size).unwrap_or(usize::MAX) {
+            return Ok((out, false));
+        }
+        if out.len() >= max_records {
+            return Ok((out, true));
+        }
+        offset = offset.saturating_add(u64::try_from(received).unwrap_or(u64::MAX));
+    }
+}
+
 impl std::fmt::Debug for ExportUserDataUseCase {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExportUserDataUseCase")
@@ -226,8 +261,10 @@ impl std::fmt::Debug for ExportUserDataUseCase {
 }
 
 impl ExportUserDataUseCase {
-    /// Maximum number of sessions/audit entries included per export snapshot.
-    const EXPORT_RECORD_LIMIT: u32 = 1_000;
+    /// Page size used while collecting sessions / audit entries.
+    const EXPORT_PAGE_SIZE: u32 = 1_000;
+    /// Hard cap per record kind; beyond it the export is flagged `truncated` (never silent).
+    const EXPORT_MAX_RECORDS: usize = 50_000;
 
     /// Creates a new [`ExportUserDataUseCase`].
     #[must_use]
@@ -265,16 +302,24 @@ impl ExportUserDataUseCase {
             .await?
             .ok_or(AppError::Unauthenticated)?;
 
-        let sessions = self
-            .session_repo
-            .list_by_user_id(&cmd.user_id, Self::EXPORT_RECORD_LIMIT, 0)
-            .await?;
+        let (sessions, sessions_truncated) = collect_pages(
+            Self::EXPORT_PAGE_SIZE,
+            Self::EXPORT_MAX_RECORDS,
+            |limit, offset| {
+                self.session_repo
+                    .list_by_user_id(&cmd.user_id, limit, offset)
+            },
+        )
+        .await?;
         let passkeys = self.passkey_repo.list_by_user_id(&cmd.user_id).await?;
         let oauth_accounts = self.oauth_repo.list_by_user_id(&cmd.user_id).await?;
-        let audit_logs = self
-            .audit_repo
-            .list_by_user_id(&cmd.user_id, Self::EXPORT_RECORD_LIMIT, 0)
-            .await?;
+        let (audit_logs, audit_truncated) = collect_pages(
+            Self::EXPORT_PAGE_SIZE,
+            Self::EXPORT_MAX_RECORDS,
+            |limit, offset| self.audit_repo.list_by_user_id(&cmd.user_id, limit, offset),
+        )
+        .await?;
+        let truncated = sessions_truncated || audit_truncated;
 
         self.event_bus
             .record_audit(AuditLog::new(
@@ -289,12 +334,14 @@ impl ExportUserDataUseCase {
                     "passkeys_count": passkeys.len(),
                     "oauth_accounts_count": oauth_accounts.len(),
                     "audit_logs_count": audit_logs.len(),
+                    "truncated": truncated,
                 }),
             ))
             .await;
 
         Ok(UserDataExportResult {
             exported_at: Utc::now(),
+            truncated,
             profile: UserProfileResult {
                 id: user.id,
                 email: user.email.into_inner(),
@@ -350,5 +397,50 @@ impl ExportUserDataUseCase {
                 })
                 .collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collect_pages;
+
+    #[tokio::test]
+    async fn collect_pages_returns_everything_across_pages()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let all: Vec<u32> = (0..2_500).collect();
+        let (got, truncated) = collect_pages(1_000, 50_000, |limit, offset| {
+            let all = all.clone();
+            async move {
+                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(all.len());
+                let end = start
+                    .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+                    .min(all.len());
+                Ok(all.get(start..end).unwrap_or_default().to_vec())
+            }
+        })
+        .await?;
+        assert_eq!(got, all);
+        assert!(!truncated);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collect_pages_flags_truncation_instead_of_dropping_silently()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let all: Vec<u32> = (0..5_000).collect();
+        let (got, truncated) = collect_pages(1_000, 2_000, |limit, offset| {
+            let all = all.clone();
+            async move {
+                let start = usize::try_from(offset).unwrap_or(usize::MAX).min(all.len());
+                let end = start
+                    .saturating_add(usize::try_from(limit).unwrap_or(usize::MAX))
+                    .min(all.len());
+                Ok(all.get(start..end).unwrap_or_default().to_vec())
+            }
+        })
+        .await?;
+        assert!(truncated, "hitting the cap must be reported");
+        assert_eq!(got.len(), 2_000);
+        Ok(())
     }
 }

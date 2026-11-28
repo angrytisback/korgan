@@ -131,5 +131,11 @@ jobs:
           # Each test creates and drops its own database on this server.
           KORGAN_TEST_DATABASE_URL: postgres://iam:iam_dev_password@localhost:5432/postgres
 
+      - name: Run real-Redis tests (atomic single-use tokens, sliding-window limiter)
+        run: cargo test --locked --test real_redis -- --ignored
+        env:
+          # Tests use random per-test key prefixes and touch nothing else.
+          KORGAN_TEST_REDIS_URL: redis://localhost:6379
+
       - name: Run documentation tests
         run: cargo test --locked --doc

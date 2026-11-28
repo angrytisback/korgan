@@ -450,17 +450,6 @@ impl SessionRepository for ChallengerSessionRepo {
         Ok(None)
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(session) = sessions.get_mut(id) {
-            session.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,
@@ -1471,7 +1460,7 @@ async fn test_adversarial_concurrency_stress_profile_update_vs_admin_suspend() -
     let user_id = user.id;
     ctx.user_repo.create(&user).await?;
 
-    let update_uc = UpdateProfileUseCase::new(ctx.user_repo.clone());
+    let update_uc = UpdateProfileUseCase::new(ctx.user_repo.clone(), EventBus::new(16).0);
     let user_repo_clone = ctx.user_repo.clone();
 
     // 2. Concurrently fire 40 tasks:
@@ -1489,6 +1478,8 @@ async fn test_adversarial_concurrency_stress_profile_update_vs_admin_suspend() -
                 let uname_str = format!("name_seq_{i}");
                 let _ = uc
                     .execute(UpdateProfileCommand {
+                        ip_address: None,
+                        user_agent: None,
                         user_id,
                         username: Some(uname_str),
                         request_id: RequestId::new(),
@@ -1545,7 +1536,7 @@ async fn test_adversarial_concurrency_stress_profile_update_vs_brute_force_locko
     let user_id = user.id;
     ctx.user_repo.create(&user).await?;
 
-    let update_uc = UpdateProfileUseCase::new(ctx.user_repo.clone());
+    let update_uc = UpdateProfileUseCase::new(ctx.user_repo.clone(), EventBus::new(16).0);
     let user_repo_clone = ctx.user_repo.clone();
 
     // 2. Concurrently fire 40 tasks:
@@ -1563,6 +1554,8 @@ async fn test_adversarial_concurrency_stress_profile_update_vs_brute_force_locko
                 let uname_str = format!("uname_burst_{i}");
                 let _ = uc
                     .execute(UpdateProfileCommand {
+                        ip_address: None,
+                        user_agent: None,
                         user_id,
                         username: Some(uname_str),
                         request_id: RequestId::new(),

@@ -93,6 +93,16 @@ const ARGON2_MIN_MEMORY_KIB: u32 = 19_456;
 const ARGON2_MIN_ITERATIONS: u32 = 2;
 /// Upper bound on the access token lifetime (RFC 9068 tokens are short-lived).
 const MAX_ACCESS_TOKEN_TTL_SECS: u64 = 3_600;
+
+/// Upper bound (10 years) for every other lifetime/lockout setting. Far below the point where
+/// calendar arithmetic could overflow, and far beyond any sensible policy.
+const MAX_LIFETIME_SECS: u64 = 10 * 365 * 24 * 3_600;
+
+/// Upper bound (one day) for server request/shutdown timeouts.
+const MAX_SERVER_TIMEOUT_SECS: u64 = 86_400;
+
+/// Upper bound for the account-deletion grace period.
+const MAX_DELETION_GRACE_DAYS: u32 = 3_650;
 /// Required AES-256 key length in bytes.
 const AES_256_KEY_LEN: usize = 32;
 
@@ -848,6 +858,14 @@ impl Settings {
         if server.request_timeout_secs == 0 {
             problems.push("server.request_timeout_secs must be greater than zero".to_owned());
         }
+        for (name, value) in [
+            ("server.request_timeout_secs", server.request_timeout_secs),
+            ("server.shutdown_grace_secs", server.shutdown_grace_secs),
+        ] {
+            if value > MAX_SERVER_TIMEOUT_SECS {
+                problems.push(format!("{name} must not exceed {MAX_SERVER_TIMEOUT_SECS}"));
+            }
+        }
         if self.telemetry.log_filter.trim().is_empty() {
             problems.push("telemetry.log_filter must not be empty".to_owned());
         }
@@ -1027,6 +1045,11 @@ impl Settings {
                 "auth.refresh_token_ttl_secs must exceed auth.access_token_ttl_secs".to_owned(),
             );
         }
+        if auth.refresh_token_ttl_secs > MAX_LIFETIME_SECS {
+            problems.push(format!(
+                "auth.refresh_token_ttl_secs must not exceed {MAX_LIFETIME_SECS}"
+            ));
+        }
         for (name, value) in [
             (
                 "auth.email_verification_ttl_secs",
@@ -1038,6 +1061,8 @@ impl Settings {
         ] {
             if value == 0 {
                 problems.push(format!("{name} must be greater than zero"));
+            } else if value > MAX_LIFETIME_SECS {
+                problems.push(format!("{name} must not exceed {MAX_LIFETIME_SECS}"));
             }
         }
         if auth.max_failed_login_attempts == 0 {
@@ -1045,6 +1070,10 @@ impl Settings {
         }
         if auth.account_deletion_grace_days == 0 {
             problems.push("auth.account_deletion_grace_days must be at least 1".to_owned());
+        } else if auth.account_deletion_grace_days > MAX_DELETION_GRACE_DAYS {
+            problems.push(format!(
+                "auth.account_deletion_grace_days must not exceed {MAX_DELETION_GRACE_DAYS}"
+            ));
         }
         match auth.ws_gateway_secret {
             Some(ref secret) if secret.expose_secret().trim().len() < 16 => {
@@ -1855,6 +1884,41 @@ mod tests {
         );
         let problems = problems_of(Settings::load_from_env(env));
         assert!(problems.iter().any(|p| p.contains("public_base_url")));
+    }
+
+    #[test]
+    fn lifetimes_that_could_overflow_calendar_arithmetic_are_rejected() {
+        for (key, value) in [
+            ("KORGAN__AUTH__ACCOUNT_DELETION_GRACE_DAYS", "4294967295"),
+            (
+                "KORGAN__AUTH__REFRESH_TOKEN_TTL_SECS",
+                "18446744073709551615",
+            ),
+            (
+                "KORGAN__AUTH__LOCKOUT_DURATION_SECS",
+                "18446744073709551615",
+            ),
+            (
+                "KORGAN__AUTH__PASSWORD_RESET_TTL_SECS",
+                "18446744073709551615",
+            ),
+            (
+                "KORGAN__SERVER__SHUTDOWN_GRACE_SECS",
+                "18446744073709551615",
+            ),
+            (
+                "KORGAN__SERVER__REQUEST_TIMEOUT_SECS",
+                "18446744073709551615",
+            ),
+        ] {
+            let mut env = base_env();
+            env.insert(key.to_owned(), value.to_owned());
+            let problems = problems_of(Settings::load_from_env(env));
+            assert!(
+                problems.iter().any(|p| p.contains("must not exceed")),
+                "{key}={value} must be rejected, got {problems:?}"
+            );
+        }
     }
 
     #[test]

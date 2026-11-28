@@ -75,17 +75,17 @@ pub const SESSION_BLACKLIST_TTL: Duration = Duration::from_hours(720);
 
 /// Revokes a freshly persisted session whose tokens could not be produced (signing failed),
 /// so no usable-looking session row lingers for a client that never received credentials.
-/// Best-effort: the original issuance error is what the caller reports, so a failure here is
-/// only logged.
+/// Scoped to the session's own owner. Best-effort: the original issuance error is what the
+/// caller reports, so a failure here is only logged.
 pub async fn discard_unissued_session(
     session_repo: &dyn crate::ports::repositories::SessionRepository,
-    session_id: SessionId,
+    session: &crate::domain::entities::Session,
 ) {
     if let Err(error) = session_repo
-        .revoke_by_id(&session_id, "token_issuance_failed")
+        .revoke_by_id_and_user_id(&session.id, &session.user_id, "token_issuance_failed")
         .await
     {
-        tracing::warn!(%error, %session_id, "failed to discard a session whose tokens were never issued");
+        tracing::warn!(%error, session_id = %session.id, "failed to discard a session whose tokens were never issued");
     }
 }
 

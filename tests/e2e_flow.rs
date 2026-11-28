@@ -441,17 +441,6 @@ impl SessionRepository for E2eSessionRepo {
         Ok(None)
     }
 
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        if let Some(session) = sessions.get_mut(id) {
-            session.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
-
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,

@@ -134,6 +134,8 @@ pub async fn update(
     let cmd = UpdateProfileCommand {
         user_id: auth_user.user_id,
         username: body.username,
+        ip_address: Some(metadata.ip),
+        user_agent: metadata.user_agent,
         request_id: metadata.request_id,
     };
 
@@ -218,12 +220,15 @@ pub struct UserDataExportResponse {
     pub passkeys: Vec<ExportedPasskeyResponse>,
     pub oauth_accounts: Vec<ExportedOAuthAccountResponse>,
     pub audit_logs: Vec<ExportedAuditLogResponse>,
+    /// `true` when the bundle is incomplete because a listing hit the record cap.
+    pub truncated: bool,
 }
 
 impl From<UserDataExportResult> for UserDataExportResponse {
     fn from(r: UserDataExportResult) -> Self {
         Self {
             exported_at: r.exported_at,
+            truncated: r.truncated,
             profile: r.profile.into(),
             sessions: r
                 .sessions

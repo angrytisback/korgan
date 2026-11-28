@@ -173,7 +173,10 @@ impl TokenStore for RedisTokenStore {
         }
 
         let mut conn = self.get_conn().await?;
+        // MULTI/EXEC: either every key is written (each with its TTL) or none is, so a dropped
+        // connection can never leave only part of a related token set behind.
         let mut p = pipe();
+        p.atomic();
 
         for &(key, val, ttl) in items {
             let namespaced = self.namespaced_key(key);

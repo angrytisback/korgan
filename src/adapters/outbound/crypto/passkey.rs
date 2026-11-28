@@ -125,7 +125,8 @@ impl WebAuthnService for WebauthnRsAdapter {
         reg_response: &RegisterPublicKeyCredential,
         reg_state: &PasskeyRegistration,
     ) -> Result<WebauthnPasskey, PortError> {
-        self.webauthn
+        let passkey = self
+            .webauthn
             .finish_passkey_registration(reg_response, reg_state)
             .map_err(|e| {
                 PortError::external_service(
@@ -133,7 +134,17 @@ impl WebAuthnService for WebauthnRsAdapter {
                     format!("failed to finish passkey registration: {e}"),
                     None,
                 )
-            })
+            })?;
+
+        // Defence in depth, symmetrical to the login check: a passkey that was enrolled
+        // without user verification could later only ever be used as a single possession
+        // factor, so refuse to store it whatever the library policy says.
+        if !registered_credential_is_user_verified(&passkey) {
+            return Err(PortError::security(
+                "passkey registration without user verification is not accepted",
+            ));
+        }
+        Ok(passkey)
     }
 
     fn start_discoverable_login(
@@ -218,6 +229,18 @@ impl WebAuthnService for WebauthnRsAdapter {
     }
 }
 
+/// Whether the credential recorded at registration was created with user verification.
+///
+/// Read from the serialised form (the library keeps the flag in a private field). Anything
+/// unexpected - a missing or non-boolean field after a library upgrade - counts as "not
+/// verified", so the check fails closed and the fixture test below flags the change in CI.
+fn registered_credential_is_user_verified(passkey: &WebauthnPasskey) -> bool {
+    serde_json::to_value(passkey)
+        .ok()
+        .and_then(|v| v.get("cred")?.get("user_verified")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// Rejects an assertion whose authenticator did not perform user verification.
 fn require_user_verification(user_verified: bool) -> Result<(), PortError> {
     if user_verified {
@@ -288,6 +311,39 @@ mod tests {
             serde_json::to_string(&auth_state)?,
             serde_json::to_string(&deserialized)?
         );
+        Ok(())
+    }
+
+    #[test]
+    fn registered_credential_user_verification_flag_is_read_and_fails_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = |verified: bool| {
+            serde_json::json!({
+                "cred": {
+                    "cred_id": "uZcVDBVS68E_MtAgeQpElJxldF_6cY9sSvbWqx_qRh8wiu42lyRBRmh5yFeD_r9k130dMbFHBHI9RTFgdJQIzQ",
+                    "cred": {
+                        "type_": "ES256",
+                        "key": { "EC_EC2": {
+                            "curve": "SECP256R1",
+                            "x": [194,126,127,109,252,23,131,21,252,6,223,99,44,254,140,27,230,17,94,5,133,28,104,41,144,69,171,149,161,26,200,243],
+                            "y": [143,123,183,156,24,178,21,248,117,159,162,69,171,52,188,252,26,59,6,47,103,92,19,58,117,103,249,0,219,8,95,196]
+                        } }
+                    },
+                    "counter": 0,
+                    "user_verified": verified,
+                    "backup_eligible": false,
+                    "backup_state": false,
+                    "registration_policy": "required",
+                    "extensions": { "cred_protect": "NotRequested", "hmac_create_secret": "NotRequested" },
+                    "attestation": { "data": { "None": null }, "metadata": "None" },
+                    "attestation_format": "None"
+                }
+            })
+        };
+        let verified: WebauthnPasskey = serde_json::from_value(fixture(true))?;
+        let unverified: WebauthnPasskey = serde_json::from_value(fixture(false))?;
+        assert!(registered_credential_is_user_verified(&verified));
+        assert!(!registered_credential_is_user_verified(&unverified));
         Ok(())
     }
 

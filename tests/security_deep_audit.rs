@@ -278,12 +278,6 @@ impl SessionRepository for MemSessionRepo {
             .insert(session.id, session.clone());
         Ok(())
     }
-    async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError> {
-        if let Some(s) = self.sessions.write().await.get_mut(id) {
-            s.revoke(reason, Utc::now());
-        }
-        Ok(())
-    }
     async fn revoke_by_id_and_user_id(
         &self,
         id: &SessionId,
