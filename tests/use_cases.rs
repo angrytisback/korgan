@@ -4693,6 +4693,92 @@ async fn test_forgot_password_performs_identical_work_for_unknown_and_known_acco
     Ok(())
 }
 
+/// A newer password-reset request supersedes the older one: only the most recent
+/// e-mailed link may be redeemed.
+#[tokio::test]
+async fn test_forgot_password_new_request_invalidates_the_previous_token() -> TestResult {
+    use korgan::application::dto::ForgotPasswordCommand;
+    use korgan::application::use_cases::password::ForgotPasswordUseCase;
+    use korgan::application::use_cases::token_utils::hash_token;
+    use korgan::application::workers::AppEvent;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let (event_bus, mut rx) = EventBus::new(16);
+    let mut user = User::new(EmailAddress::parse("twice@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let uc = ForgotPasswordUseCase::new(
+        user_repo,
+        token_store.clone(),
+        event_bus,
+        Duration::from_secs(3600),
+    );
+    let mut raw_tokens = Vec::new();
+    for _ in 0..2 {
+        uc.execute(ForgotPasswordCommand {
+            email: "twice@example.com".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await?;
+        while let Ok(ev) = rx.try_recv() {
+            if let AppEvent::SendPasswordResetEmail { token, .. } = ev {
+                raw_tokens.push(token);
+            }
+        }
+    }
+    let [first, second] = raw_tokens.as_slice() else {
+        return Err("expected exactly two reset e-mails".into());
+    };
+
+    let tokens = token_store.tokens.lock().map_err(|e| e.to_string())?;
+    assert!(
+        !tokens.contains_key(&format!("reset_password:{}", hash_token(first))),
+        "the first link must be dead once a newer one was issued"
+    );
+    assert!(tokens.contains_key(&format!("reset_password:{}", hash_token(second))));
+    Ok(())
+}
+
+/// If the reset token cannot be persisted, no e-mail with a dead link is sent (the
+/// HTTP response stays `Ok` so existence is not revealed).
+#[tokio::test]
+async fn test_forgot_password_does_not_email_a_link_that_was_never_stored() -> TestResult {
+    use korgan::application::dto::ForgotPasswordCommand;
+    use korgan::application::use_cases::password::ForgotPasswordUseCase;
+    use korgan::application::workers::AppEvent;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(FaultyTokenStore {
+        fail_set_token: true,
+        ..Default::default()
+    });
+    let (event_bus, mut rx) = EventBus::new(16);
+    let mut user = User::new(EmailAddress::parse("down@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    ForgotPasswordUseCase::new(user_repo, token_store, event_bus, Duration::from_secs(3600))
+        .execute(ForgotPasswordCommand {
+            email: "down@example.com".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await?;
+
+    while let Ok(ev) = rx.try_recv() {
+        assert!(
+            !matches!(ev, AppEvent::SendPasswordResetEmail { .. }),
+            "no reset e-mail may be sent when the token was not stored"
+        );
+    }
+    Ok(())
+}
+
 /// KRG-SEC-15: an already MFA-protected account must not be able to replace its
 /// TOTP secret / backup codes via setup+enable (session-hijack MFA takeover);
 /// the factor must be disabled first (step-up + password).

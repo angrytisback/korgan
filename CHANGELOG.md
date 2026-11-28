@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Password hashes created with weaker Argon2 parameters than the deployment's current
   settings are upgraded transparently on the next successful login (compare-and-set, no
   password-history entry, best-effort so it can never fail a login).
+- A new password-reset request now invalidates the user's previous reset token (only the
+  latest e-mailed link is redeemable), and no e-mail is sent when the token could not be
+  persisted (the response stays uniform to avoid account enumeration).
+- Docker builds use `cargo build --locked`.
 - Ticket verification, admin ban/unban and MFA flows now also have regression tests for
   the wiring bugs fixed above.
 

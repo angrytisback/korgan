@@ -41,7 +41,7 @@ RUN case "${TARGETARCH:-amd64}" in \
       arm64) RUST_TARGET=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
- && cargo build --release --target "${RUST_TARGET}" \
+ && cargo build --locked --release --target "${RUST_TARGET}" \
  && cp "target/${RUST_TARGET}/release/korgan" /app/korgan
 
 # ==============================================================================

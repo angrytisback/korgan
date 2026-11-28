@@ -80,19 +80,56 @@ impl ForgotPasswordUseCase {
         // latency cannot be used to enumerate accounts. Only the real path
         // stores a resolvable key and dispatches the e-mail.
         let (raw_token, token_hash) = generate_opaque_token();
-        let (key, value) = match &eligible_user {
-            Some(user) => (format!("reset_password:{token_hash}"), user.id.to_string()),
+        let (key, value, pointer_key) = match &eligible_user {
+            Some(user) => (
+                format!("reset_password:{token_hash}"),
+                user.id.to_string(),
+                format!("reset_latest:{}", user.id),
+            ),
             None => (
                 format!("reset_password_decoy:{token_hash}"),
                 String::from("decoy"),
+                format!("reset_latest_decoy:{token_hash}"),
             ),
         };
-        let _ = self
+
+        // A new request supersedes the previous one: look up the user's outstanding
+        // token and burn it, so only the most recent e-mail link is ever redeemable.
+        // The decoy path performs the same get/delete/set sequence for constant work.
+        let previous = self
+            .token_store
+            .get_token(&pointer_key)
+            .await
+            .ok()
+            .flatten();
+        let stale_key = match (&eligible_user, previous) {
+            (Some(_), Some(old_hash)) => format!("reset_password:{old_hash}"),
+            _ => format!("reset_password_decoy:{token_hash}"),
+        };
+        let _ = self.token_store.delete_token(&stale_key).await;
+
+        let stored = match self
             .token_store
             .set_token(&key, &value, self.reset_token_ttl)
-            .await;
+            .await
+        {
+            Ok(()) => {
+                self.token_store
+                    .set_token(&pointer_key, &token_hash, self.reset_token_ttl)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
 
-        if let Some(user) = &eligible_user {
+        // The response is always `Ok` (anti-enumeration), but a link that cannot be
+        // redeemed must never be e-mailed: log the failure and skip the dispatch.
+        if let Err(error) = &stored {
+            tracing::error!(%error, "forgot-password: failed to persist reset token; not sending e-mail");
+        }
+
+        if stored.is_ok()
+            && let Some(user) = &eligible_user
+        {
             self.event_bus.dispatch(AppEvent::SendPasswordResetEmail {
                 to: user.email.clone(),
                 token: raw_token,
