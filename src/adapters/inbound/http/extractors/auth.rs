@@ -152,7 +152,7 @@ async fn authenticate_request(
         })?
         .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
 
-    if !session.is_valid(now) {
+    if !session.is_valid(now) || session.user_id != claims.sub {
         return Err(ApiError::new(ErrorKind::TokenInvalid));
     }
 
@@ -283,12 +283,10 @@ impl FromRequestParts<AppState> for StepUpUser {
         } else {
             // For standard users without MFA or Passkeys enrolled yet (e.g. initial passkey registration or password change),
             // a fresh primary authentication method (such as "pwd" or "oauth") is required and accepted.
-            let has_valid_primary = claims.amr.iter().any(|m| {
-                m.as_ref() == "pwd"
-                    || m.starts_with("oauth")
-                    || m.as_ref() == "mfa"
-                    || m.as_ref() == "passkey"
-            });
+            let has_valid_primary = claims
+                .amr
+                .iter()
+                .any(|m| matches!(m.as_ref(), "pwd" | "oauth" | "mfa" | "passkey"));
             if !has_valid_primary {
                 return Err(ApiError::new(ErrorKind::Forbidden).with_detail(
                     "step-up authentication required: token must have valid authentication method",

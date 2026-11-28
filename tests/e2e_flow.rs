@@ -1101,8 +1101,10 @@ async fn test_full_user_lifecycle_and_replay_detection() -> TestResult {
         .as_str()
         .ok_or("missing mfa ticket")?;
 
-    // Generate fresh TOTP code
-    let fresh_totp_code = totp.generate_current().to_string();
+    // Generate fresh TOTP code for the next 30s step (accepted via skew=1, distinct from enrollment)
+    let fresh_totp_code = totp
+        .generate(chrono::Utc::now().timestamp() as u64 + 30)
+        .to_string();
 
     // Complete MFA Verification: POST /api/v1/auth/mfa/verify
     let verify_mfa_payload = serde_json::json!({

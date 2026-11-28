@@ -11,8 +11,8 @@ use validator::Validate;
 use crate::application::dto::{AuthTokensResult, VerifyMfaLoginCommand};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    PrimaryFactor, decode_mfa_ticket_value, discard_unissued_session, generate_opaque_token,
-    hash_token,
+    PrimaryFactor, decode_mfa_ticket_value, decrypt_active_totp_secret, discard_unissued_session,
+    generate_opaque_token, hash_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -166,10 +166,11 @@ impl VerifyMfaLoginUseCase {
             let replay_key = format!("totp_used:{user_id}:{code}");
             let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
             let ok = {
-                let secret_bytes = self.secret_cipher.decrypt_with_aad(
+                let secret_bytes = decrypt_active_totp_secret(
+                    self.secret_cipher.as_ref(),
+                    &mfa.user_id,
                     &mfa.totp_secret_ciphertext,
                     &mfa.totp_secret_nonce,
-                    mfa.user_id.as_bytes(),
                 )?;
                 self.totp_service
                     .verify_code(secret_bytes.as_bytes(), code, now_secs)?

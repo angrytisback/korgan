@@ -54,6 +54,20 @@ impl DeletePasskeyUseCase {
             .ok_or(DomainError::PasskeyNotFound)?;
 
         if passkey.user_id != user_id {
+            self.event_bus
+                .record_audit(AuditLog::new(
+                    Some(user_id),
+                    actor_ip,
+                    user_agent,
+                    request_id,
+                    audit_events::PASSKEY_DELETED,
+                    AuditEventStatus::Blocked,
+                    serde_json::json!({
+                        "passkey_id": passkey_id,
+                        "reason": "ownership_mismatch",
+                    }),
+                ))
+                .await;
             return Err(AppError::Forbidden);
         }
 

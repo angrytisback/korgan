@@ -242,6 +242,11 @@ where
     loop {
         let page = fetch(page_size, offset).await?;
         let received = page.len();
+        let remaining = max_records.saturating_sub(out.len());
+        if received > remaining {
+            out.extend(page.into_iter().take(remaining));
+            return Ok((out, true));
+        }
         out.extend(page);
         if received < usize::try_from(page_size).unwrap_or(usize::MAX) {
             return Ok((out, false));

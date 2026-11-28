@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::application::dto::{EnableTotpCommand, TotpEnabledResult};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, generate_backup_codes,
+    SESSION_BLACKLIST_TTL, active_totp_aad, blacklist_sessions_best_effort, generate_backup_codes,
     open_pending_totp_secret,
 };
 use crate::application::workers::EventBus;
@@ -130,10 +130,9 @@ impl EnableTotpUseCase {
         // Clean up pending ephemeral setup secret
         self.token_store.delete_token(&pending_key).await?;
 
-        // Encrypt secret at rest via AES-256-GCM with fresh nonce and user_id as AAD
-        let (ciphertext, nonce) = self
-            .secret_cipher
-            .encrypt_with_aad(&secret_bytes, cmd.user_id.as_bytes())?;
+        // Encrypt secret at rest via AES-256-GCM with fresh nonce and domain-separated AAD
+        let aad = active_totp_aad(&cmd.user_id);
+        let (ciphertext, nonce) = self.secret_cipher.encrypt_with_aad(&secret_bytes, &aad)?;
 
         // Zeroize and drop plaintext secret bytes immediately after encryption.
         drop(secret_bytes);
@@ -191,6 +190,14 @@ impl EnableTotpUseCase {
                 audit,
             )
             .await?;
+
+        // Mark this 6-digit enrollment code as used so it cannot be replayed on
+        // login or disable within the same 30s/120s window.
+        let replay_key = format!("totp_used:{user_id}:{}", cmd.code);
+        let _ = self
+            .token_store
+            .set_if_not_exists(&replay_key, "1", std::time::Duration::from_secs(120))
+            .await;
 
         if !revoked_ids.is_empty() {
             blacklist_sessions_best_effort(

@@ -930,7 +930,7 @@ impl TotpService for MockTotpService {
         code: &str,
         _now_epoch_secs: u64,
     ) -> Result<bool, PortError> {
-        Ok(code == "123456")
+        Ok(matches!(code, "123456" | "654321"))
     }
 }
 
@@ -2247,11 +2247,11 @@ async fn test_totp_replay_prevention_and_ticket_single_use() -> TestResult {
         other => return Err(format!("expected MfaRequired, got {other:?}").into()),
     };
 
-    // First verification with code "123456" succeeds
+    // First verification with code "654321" succeeds
     let verify_res = verify_mfa_uc
         .execute(VerifyMfaLoginCommand {
             mfa_ticket: ticket_1.clone(),
-            code: "123456".to_owned(),
+            code: "654321".to_owned(),
             ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
             user_agent: None,
             device_name: None,
@@ -2294,11 +2294,11 @@ async fn test_totp_replay_prevention_and_ticket_single_use() -> TestResult {
         other => return Err(format!("expected MfaRequired, got {other:?}").into()),
     };
 
-    // 2. Replay of TOTP code "123456" MUST FAIL (code replay lock within 120s)
+    // 2. Replay of TOTP code "654321" MUST FAIL (code replay lock within 120s)
     let code_replay = verify_mfa_uc
         .execute(VerifyMfaLoginCommand {
             mfa_ticket: ticket_2,
-            code: "123456".to_owned(),
+            code: "654321".to_owned(),
             ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
             user_agent: None,
             device_name: None,
@@ -2534,12 +2534,12 @@ async fn test_totp_concurrent_replay_race_condition() -> TestResult {
         _ => return Err("expected MfaRequired".into()),
     };
 
-    // Both concurrent requests attempt to consume the SAME TOTP code "123456"
+    // Both concurrent requests attempt to consume the SAME TOTP code "654321"
     let uc1 = verify_mfa_uc.clone();
     let uc2 = verify_mfa_uc.clone();
     let cmd1 = VerifyMfaLoginCommand {
         mfa_ticket: ticket_1,
-        code: "123456".to_owned(),
+        code: "654321".to_owned(),
         ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         user_agent: None,
         device_name: None,
@@ -2547,7 +2547,7 @@ async fn test_totp_concurrent_replay_race_condition() -> TestResult {
     };
     let cmd2 = VerifyMfaLoginCommand {
         mfa_ticket: ticket_2,
-        code: "123456".to_owned(),
+        code: "654321".to_owned(),
         ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         user_agent: None,
         device_name: None,
@@ -4499,7 +4499,7 @@ async fn test_disable_mfa_totp_fallback_rejects_a_replayed_code() -> TestResult 
     let disable = || {
         disable_uc.execute(DisableTotpCommand {
             user_id: user.id,
-            current_password: "123456".to_owned(),
+            current_password: "654321".to_owned(),
             ip_address: None,
             user_agent: None,
             request_id: RequestId::new(),
@@ -5331,5 +5331,165 @@ async fn test_totp_setup_and_enable_refuse_to_replace_existing_mfa() -> TestResu
         original.totp_secret_ciphertext
     );
     assert_eq!(after.backup_code_hashes, original.backup_code_hashes);
+    Ok(())
+}
+
+/// Enabling TOTP must mark the 6-digit code as used in `TokenStore` so the same
+/// code cannot be replayed immediately for MFA login verification.
+#[tokio::test]
+async fn test_enable_totp_marks_code_used_preventing_login_replay() -> TestResult {
+    use korgan::application::dto::{EnableTotpCommand, SetupTotpCommand, VerifyMfaLoginCommand};
+    use korgan::application::use_cases::mfa::{
+        EnableTotpUseCase, SetupTotpUseCase, VerifyMfaLoginUseCase,
+    };
+    use korgan::application::use_cases::token_utils::hash_token;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let totp_service = Arc::new(MockTotpService);
+    let cipher = Arc::new(MockSecretCipher);
+    let (event_bus, _rx) = EventBus::new(16);
+
+    let mut user = User::new(
+        EmailAddress::parse("replay.enable@example.com")?,
+        None,
+        None,
+    );
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let setup_uc = SetupTotpUseCase::new(
+        user_repo.clone(),
+        totp_service.clone(),
+        token_store.clone(),
+        cipher.clone(),
+        "korgan".to_owned(),
+        Duration::from_secs(900),
+    );
+    setup_uc
+        .execute(SetupTotpCommand {
+            user_id: user.id,
+            request_id: RequestId::new(),
+        })
+        .await?;
+
+    let enable_uc = EnableTotpUseCase::new(
+        user_repo.clone(),
+        totp_service.clone(),
+        cipher.clone(),
+        token_store.clone(),
+        event_bus.clone(),
+    );
+    enable_uc
+        .execute(EnableTotpCommand {
+            user_id: user.id,
+            code: "123456".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await?;
+
+    // Plant an MFA ticket and attempt to replay the same "123456" code on login.
+    let raw_ticket = "ticket-after-enable";
+    token_store
+        .set_token(
+            &format!("mfa_ticket:{}", hash_token(raw_ticket)),
+            &user.id.to_string(),
+            Duration::from_secs(300),
+        )
+        .await?;
+
+    let verify_uc = VerifyMfaLoginUseCase::new(
+        user_repo,
+        session_repo,
+        totp_service,
+        cipher,
+        Arc::new(MockTokenSigner),
+        token_store,
+        event_bus,
+        Duration::from_secs(900),
+        Duration::from_secs(86400),
+        "iss".to_owned(),
+        "aud".to_owned(),
+        5,
+        Duration::from_secs(900),
+    );
+    let res = verify_uc
+        .execute(VerifyMfaLoginCommand {
+            mfa_ticket: raw_ticket.to_owned(),
+            code: "123456".to_owned(),
+            ip_address: "127.0.0.1".parse()?,
+            user_agent: None,
+            device_name: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(
+        matches!(res, Err(AppError::InvalidCredentials)),
+        "expected InvalidCredentials on replayed enrollment code, got {res:?}"
+    );
+    Ok(())
+}
+
+/// Even if a concurrent `forgot` race left the old `reset_password:{hash}` key in
+/// `TokenStore`, `ResetPasswordUseCase` must reject it when `reset_latest:{user_id}`
+/// points to a newer token hash.
+#[tokio::test]
+async fn test_reset_password_rejects_superseded_token_even_if_key_survived_race() -> TestResult {
+    use korgan::application::dto::ResetPasswordCommand;
+    use korgan::application::use_cases::password::ResetPasswordUseCase;
+    use korgan::application::use_cases::token_utils::hash_token;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let (event_bus, _rx) = EventBus::new(16);
+
+    let mut user = User::new(EmailAddress::parse("race.reset@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let old_token = "old-raced-token";
+    let old_hash = hash_token(old_token);
+    let new_hash = hash_token("newer-token");
+    token_store
+        .set_token(
+            &format!("reset_password:{old_hash}"),
+            &user.id.to_string(),
+            Duration::from_secs(3600),
+        )
+        .await?;
+    token_store
+        .set_token(
+            &format!("reset_latest:{}", user.id),
+            &new_hash,
+            Duration::from_secs(3600),
+        )
+        .await?;
+
+    let uc = ResetPasswordUseCase::new(
+        user_repo,
+        session_repo,
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        token_store,
+        Arc::new(MockHibpClient::default()),
+        event_bus,
+        5,
+    );
+    let res = uc
+        .execute(ResetPasswordCommand {
+            token: old_token.to_owned(),
+            new_password: "NewStrongPassword!123".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(
+        matches!(res, Err(AppError::TokenInvalid)),
+        "expected TokenInvalid for superseded token, got {res:?}"
+    );
     Ok(())
 }

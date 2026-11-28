@@ -91,6 +91,17 @@ impl ChangePasswordUseCase {
         };
 
         if !is_valid {
+            self.event_bus
+                .record_audit(AuditLog::new(
+                    Some(user.id),
+                    cmd.ip_address,
+                    cmd.user_agent.clone(),
+                    cmd.request_id,
+                    audit_events::PASSWORD_CHANGED,
+                    AuditEventStatus::Failure,
+                    serde_json::json!({ "reason": "invalid_current_password" }),
+                ))
+                .await;
             return Err(AppError::InvalidCredentials);
         }
 
@@ -120,20 +131,24 @@ impl ChangePasswordUseCase {
             .get_password_history(&user.id, u32::from(self.history_depth))
             .await?;
 
+        let mut matched_history = false;
         for hist_hash in history {
             if self
                 .password_hasher
                 .verify_password(&raw_new, &hist_hash)
                 .await?
             {
-                return Err(AppError::Validation(vec![FieldViolation::new(
-                    "new_password",
-                    format!(
-                        "cannot reuse any of your last {} passwords",
-                        self.history_depth
-                    ),
-                )]));
+                matched_history = true;
             }
+        }
+        if matched_history {
+            return Err(AppError::Validation(vec![FieldViolation::new(
+                "new_password",
+                format!(
+                    "cannot reuse any of your last {} passwords",
+                    self.history_depth
+                ),
+            )]));
         }
 
         let new_hash = self.password_hasher.hash_password(&raw_new).await?;

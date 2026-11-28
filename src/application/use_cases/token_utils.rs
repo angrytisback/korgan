@@ -140,7 +140,8 @@ pub async fn blacklist_sessions(
                 let (prefix, uuid_part) = key_buf.split_at_mut(18);
                 prefix.copy_from_slice(BLACKLIST_SESSION_PREFIX);
                 let _ = sid.as_uuid().hyphenated().encode_lower(uuid_part);
-                let key = std::str::from_utf8(&key_buf).unwrap_or_default();
+                let key = std::str::from_utf8(&key_buf)
+                    .map_err(|e| AppError::internal("invalid UTF-8 in blacklist key", e))?;
                 token_store.set_token(key, "revoked", ttl).await?;
                 Ok(())
             }
@@ -163,9 +164,12 @@ pub async fn blacklist_sessions(
             let (chunks, _) = buf.as_chunks::<54>();
             let borrowed: Vec<(&str, &str, Duration)> = chunks
                 .iter()
-                .filter_map(|chunk| std::str::from_utf8(chunk).ok())
-                .map(|k| (k, "revoked", ttl))
-                .collect();
+                .map(|chunk| {
+                    std::str::from_utf8(chunk)
+                        .map(|k| (k, "revoked", ttl))
+                        .map_err(|e| AppError::internal("invalid UTF-8 in blacklist batch key", e))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             token_store.set_tokens_batch(&borrowed).await?;
             Ok(())
         }
@@ -193,6 +197,31 @@ fn pending_totp_aad(user_id: &crate::domain::value_objects::UserId) -> Vec<u8> {
     let mut aad = b"KORGAN_PENDING_TOTP_V1\0".to_vec();
     aad.extend_from_slice(user_id.as_bytes());
     aad
+}
+
+/// Domain-separated AAD binding an active (verified) TOTP secret to its owner.
+#[must_use]
+pub fn active_totp_aad(user_id: &crate::domain::value_objects::UserId) -> Vec<u8> {
+    let mut aad = b"KORGAN_ACTIVE_TOTP_V1\0".to_vec();
+    aad.extend_from_slice(user_id.as_bytes());
+    aad
+}
+
+/// Decrypts an active TOTP secret bound to `user_id` via [`active_totp_aad`],
+/// falling back to legacy raw `user_id` AAD for pre-existing records.
+///
+/// # Errors
+///
+/// Returns [`PortError`] if decryption fails under both AAD formats.
+pub fn decrypt_active_totp_secret(
+    cipher: &dyn SecretCipher,
+    user_id: &crate::domain::value_objects::UserId,
+    ciphertext: &[u8],
+    nonce: &[u8],
+) -> Result<crate::ports::services::DecryptedSecret, PortError> {
+    cipher
+        .decrypt_with_aad(ciphertext, nonce, &active_totp_aad(user_id))
+        .or_else(|_| cipher.decrypt_with_aad(ciphertext, nonce, user_id.as_bytes()))
 }
 
 /// Seals a pending TOTP secret for the cache as `base64url(nonce).base64url(ciphertext)`

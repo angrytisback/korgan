@@ -48,7 +48,7 @@ impl StartPasskeyLoginUseCase {
     pub async fn execute(&self) -> Result<PasskeyLoginStartResult, AppError> {
         let (rcr, auth_state) = self.webauthn_service.start_discoverable_login()?;
 
-        let challenge_id = Uuid::now_v7();
+        let challenge_id = Uuid::new_v4();
         let state_json = serde_json::to_string(&auth_state)
             .map_err(|e| AppError::internal("failed to serialize authentication state", e))?;
 

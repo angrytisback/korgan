@@ -8,7 +8,7 @@ use validator::Validate;
 use crate::application::dto::DisableTotpCommand;
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort,
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, decrypt_active_totp_secret,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -132,10 +132,11 @@ impl DisableTotpUseCase {
                 && let Some(mfa) = self.user_repo.find_mfa(&user.id).await?
                 && mfa.is_verified()
             {
-                let decrypted = cipher.decrypt_with_aad(
+                let decrypted = decrypt_active_totp_secret(
+                    cipher.as_ref(),
+                    &user.id,
                     &mfa.totp_secret_ciphertext,
                     &mfa.totp_secret_nonce,
-                    user.id.as_bytes(),
                 )?;
                 let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
                 let code_valid =
@@ -166,6 +167,17 @@ impl DisableTotpUseCase {
         };
 
         if !is_valid {
+            self.event_bus
+                .record_audit(AuditLog::new(
+                    Some(user.id),
+                    cmd.ip_address,
+                    cmd.user_agent.clone(),
+                    cmd.request_id,
+                    audit_events::MFA_DISABLED,
+                    AuditEventStatus::Failure,
+                    serde_json::json!({ "reason": "invalid_credentials" }),
+                ))
+                .await;
             return Err(AppError::InvalidCredentials);
         }
 

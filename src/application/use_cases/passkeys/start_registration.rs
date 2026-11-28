@@ -77,7 +77,7 @@ impl StartPasskeyRegistrationUseCase {
             self.webauthn_service
                 .start_registration(&user_id, username, &existing_passkeys)?;
 
-        let challenge_id = Uuid::now_v7();
+        let challenge_id = Uuid::new_v4();
         let state_json = serde_json::to_string(&reg_state)
             .map_err(|e| AppError::internal("failed to serialize registration state", e))?;
 

@@ -87,7 +87,19 @@ impl ResetPasswordUseCase {
             return Err(AppError::TokenInvalid);
         }
 
-        if self.hibp_client.is_password_breached(&raw_password).await? {
+        // Prevent a single valid reset token from amplifying concurrent HIBP requests.
+        let inflight_key = format!("reset_inflight:{token_hash}");
+        if !self
+            .token_store
+            .set_if_not_exists(&inflight_key, "1", std::time::Duration::from_secs(10))
+            .await?
+        {
+            return Err(AppError::Conflict);
+        }
+
+        let hibp_res = self.hibp_client.is_password_breached(&raw_password).await;
+        let _ = self.token_store.delete_token(&inflight_key).await;
+        if hibp_res? {
             return Err(AppError::Validation(vec![FieldViolation::new(
                 "new_password",
                 "this password has appeared in a known data breach and cannot be used",
@@ -103,6 +115,14 @@ impl ResetPasswordUseCase {
         let user_id: UserId = user_id_str
             .parse()
             .map_err(|e| AppError::internal("invalid user id in token store", e))?;
+
+        // Ensure a concurrent forgot-password request did not supersede this token.
+        let pointer_key = format!("reset_latest:{user_id}");
+        if let Some(latest_hash) = self.token_store.get_token(&pointer_key).await?
+            && latest_hash != token_hash
+        {
+            return Err(AppError::TokenInvalid);
+        }
 
         let user = self
             .user_repo
@@ -134,20 +154,24 @@ impl ResetPasswordUseCase {
             .get_password_history(&user.id, u32::from(self.history_depth))
             .await?;
 
+        let mut matched_history = false;
         for hist_hash in history {
             if self
                 .password_hasher
                 .verify_password(&raw_password, &hist_hash)
                 .await?
             {
-                return Err(AppError::Validation(vec![FieldViolation::new(
-                    "new_password",
-                    format!(
-                        "cannot reuse any of your last {} passwords",
-                        self.history_depth
-                    ),
-                )]));
+                matched_history = true;
             }
+        }
+        if matched_history {
+            return Err(AppError::Validation(vec![FieldViolation::new(
+                "new_password",
+                format!(
+                    "cannot reuse any of your last {} passwords",
+                    self.history_depth
+                ),
+            )]));
         }
 
         // Hash and atomically update password + history

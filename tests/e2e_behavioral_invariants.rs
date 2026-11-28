@@ -1512,8 +1512,10 @@ async fn tier1_mfa_totp_setup_enable_and_challenge_login() -> TestResult {
         .ok_or("missing ticket")?;
     assert!(challenge_val.get("access_token").is_none());
 
-    // 4. Verify MFA with valid TOTP code
-    let fresh_code = totp.generate_current().to_string();
+    // 4. Verify MFA with valid TOTP code (next 30s step so it is distinct from enrollment code)
+    let fresh_code = totp
+        .generate(chrono::Utc::now().timestamp() as u64 + 30)
+        .to_string();
     let verify_res = send_request(
         &ctx.app,
         Method::POST,
@@ -2217,7 +2219,9 @@ async fn tier3_step_up_authentication_enforcement_with_mfa_and_passkey() -> Test
     let chal_val: Value = json_body(login_mfa).await?;
     let ticket = chal_val["mfa_ticket"].as_str().ok_or("missing ticket")?;
 
-    let code2 = totp.generate_current().to_string();
+    let code2 = totp
+        .generate(chrono::Utc::now().timestamp() as u64 + 30)
+        .to_string();
     let verify_res = send_request(
         &ctx.app,
         Method::POST,

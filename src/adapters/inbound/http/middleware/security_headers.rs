@@ -45,17 +45,16 @@ const DOCS_PATH_PREFIX: &str = "/docs";
 
 /// Middleware that appends the security headers to every response.
 pub async fn security_headers_middleware(request: Request, next: Next) -> Response {
-    let is_docs = request.uri().path().starts_with(DOCS_PATH_PREFIX);
+    let path = request.uri().path();
+    let is_docs = path == DOCS_PATH_PREFIX || path.starts_with("/docs/");
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
 
     for (name, value) in &SECURITY_HEADERS {
-        headers.entry(name).or_insert_with(|| value.clone());
+        headers.insert(name, value.clone());
     }
     if !is_docs {
-        headers
-            .entry(&API_CSP.0)
-            .or_insert_with(|| API_CSP.1.clone());
+        headers.insert(&API_CSP.0, API_CSP.1.clone());
     }
 
     response

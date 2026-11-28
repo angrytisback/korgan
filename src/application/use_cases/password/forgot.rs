@@ -93,12 +93,12 @@ impl ForgotPasswordUseCase {
             ),
         };
 
-        // A new request supersedes the previous one: look up the user's outstanding
-        // token and burn it, so only the most recent e-mail link is ever redeemable.
-        // The decoy path performs the same get/delete/set sequence for constant work.
+        // A new request supersedes the previous one: atomically claim the user's
+        // outstanding pointer and burn it, so only the most recent e-mail link is
+        // ever redeemable. The decoy path performs the same sequence for constant work.
         let previous = self
             .token_store
-            .get_token(&pointer_key)
+            .get_and_delete(&pointer_key)
             .await
             .ok()
             .flatten();
