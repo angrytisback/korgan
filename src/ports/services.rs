@@ -67,6 +67,13 @@ pub trait PasswordHasher: Send + Sync + 'static {
         hash: &PasswordHash,
     ) -> Result<bool, PortError>;
 
+    /// Returns `true` when `hash` was produced with weaker parameters than the hasher is
+    /// currently configured for and should be transparently upgraded after a successful
+    /// verification. Unparsable hashes return `false` (verification handles them).
+    fn needs_rehash(&self, _hash: &PasswordHash) -> bool {
+        false
+    }
+
     /// Executes verification against a pre-computed dummy Argon2id hash to mitigate
     /// timing attacks during login attempts for non-existent accounts.
     async fn verify_against_dummy_hash(&self, password: &RawPassword) -> Result<(), PortError>;

@@ -341,6 +341,8 @@ use korgan::ports::errors::PortError;
 use korgan::ports::repositories::{SessionRepository, UserRepository};
 
 const DUMMY_HASH: &str = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgqlndPqnRMg";
+const DUMMY_HASH_UPGRADED: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$RdescudvJCsgqlndPqnRMg";
 
 fn new_user(n: u32) -> Result<User, Box<dyn std::error::Error>> {
     Ok(User::new(
@@ -1035,6 +1037,45 @@ async fn revoke_all_also_revokes_a_successor_inserted_by_an_in_flight_rotation()
     assert_eq!(
         still_active, 0,
         "a rotation successor survived revoke_all_user_sessions"
+    );
+
+    db.drop_db().await
+}
+
+/// `rehash_password` is a compare-and-set: it only replaces the hash it was told to
+/// replace, and never writes password history.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn rehash_password_is_a_compare_and_set_without_history() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+
+    let user = new_user(88)?;
+    users.create(&user).await?;
+    let old = user.password_hash.clone().ok_or("hash missing")?;
+    let upgraded = PasswordHash::new(DUMMY_HASH_UPGRADED)?;
+
+    // Wrong expectation: nothing changes.
+    assert!(
+        !users
+            .rehash_password(&user.id, &upgraded, &upgraded)
+            .await?
+    );
+    let still_old = users.find_by_id(&user.id).await?.ok_or("user missing")?;
+    assert_eq!(still_old.password_hash.as_ref(), Some(&old));
+
+    // Matching expectation: updated exactly once.
+    assert!(users.rehash_password(&user.id, &old, &upgraded).await?);
+    let now_new = users.find_by_id(&user.id).await?.ok_or("user missing")?;
+    assert_eq!(now_new.password_hash.as_ref(), Some(&upgraded));
+
+    // A second attempt with the stale expectation loses (e.g. a concurrent password change).
+    assert!(!users.rehash_password(&user.id, &old, &old).await?);
+    let history = users.get_password_history(&user.id, 10).await?;
+    assert!(
+        history.is_empty(),
+        "an upgrade must not write password history"
     );
 
     db.drop_db().await

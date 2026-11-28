@@ -40,6 +40,25 @@ struct MockUserRepository {
 
 #[async_trait]
 impl UserRepository for MockUserRepository {
+    async fn rehash_password(
+        &self,
+        user_id: &UserId,
+        expected_old: &PasswordHash,
+        new_hash: &PasswordHash,
+    ) -> Result<bool, PortError> {
+        let mut users = self
+            .users
+            .lock()
+            .map_err(|e| PortError::database(e.to_string()))?;
+        match users.get_mut(user_id) {
+            Some(user) if user.password_hash.as_ref() == Some(expected_old) => {
+                user.password_hash = Some(new_hash.clone());
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     async fn find_by_id(&self, id: &UserId) -> Result<Option<User>, PortError> {
         let users = self
             .users
@@ -1285,6 +1304,75 @@ async fn test_login_timing_mitigation_and_lockout() -> TestResult {
         other => return Err(format!("expected Forbidden (locked), got {other:?}").into()),
     }
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_login_upgrades_a_hash_created_with_weaker_argon2_parameters() -> TestResult {
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    // The deployment now runs stronger parameters than the ones the stored hash used.
+    let weak = Argon2PasswordHasher::new(1024, 1, 1)?;
+    let strong = Arc::new(Argon2PasswordHasher::new(2048, 2, 1)?);
+    let (event_bus, _event_rx) = EventBus::new(100);
+
+    let raw_pw = RawPassword::new("CorrectPassword123!")?;
+    let weak_hash = weak.hash_password(&raw_pw).await?;
+    assert!(strong.needs_rehash(&weak_hash));
+
+    let mut user = User::new(
+        EmailAddress::parse("rehash@example.com")?,
+        None,
+        weak_hash.clone(),
+    );
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let use_case = LoginUseCase::new(
+        user_repo.clone(),
+        session_repo.clone(),
+        strong.clone(),
+        Arc::new(MockTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        Arc::new(MockRateLimiter::default()),
+        event_bus,
+        LoginConfig::default(),
+    );
+
+    // A wrong password must never trigger an upgrade.
+    let wrong = LoginCommand {
+        email: "rehash@example.com".to_owned(),
+        password: "WrongPassword123!".to_owned(),
+        ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        user_agent: None,
+        device_name: None,
+        request_id: RequestId::new(),
+    };
+    assert!(use_case.execute(wrong).await.is_err());
+    let unchanged = user_repo
+        .find_by_id(&user.id)
+        .await?
+        .ok_or("user missing")?;
+    assert_eq!(unchanged.password_hash.as_ref(), Some(&weak_hash));
+
+    // A successful login upgrades the stored hash to the current parameters.
+    let ok = LoginCommand {
+        email: "rehash@example.com".to_owned(),
+        password: "CorrectPassword123!".to_owned(),
+        ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        user_agent: None,
+        device_name: None,
+        request_id: RequestId::new(),
+    };
+    use_case.execute(ok).await?;
+    let upgraded = user_repo
+        .find_by_id(&user.id)
+        .await?
+        .ok_or("user missing")?;
+    let new_hash = upgraded.password_hash.ok_or("hash missing")?;
+    assert_ne!(new_hash, weak_hash);
+    assert!(!strong.needs_rehash(&new_hash));
+    assert!(strong.verify_password(&raw_pw, &new_hash).await?);
     Ok(())
 }
 

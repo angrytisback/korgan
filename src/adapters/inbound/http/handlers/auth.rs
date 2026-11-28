@@ -12,6 +12,7 @@ use axum::extract::State;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use cookie::time::Duration as CookieDuration;
 use http::StatusCode;
+use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -766,13 +767,29 @@ pub async fn issue_ws_ticket(
     request_body = VerifyWsTicketRequest,
     responses(
         (status = 200, description = "Ticket successfully verified and consumed", body = VerifyWsTicketResponse),
-        (status = 401, description = "Ticket is invalid, expired, already consumed, or session revoked", body = ProblemDetails),
+        (status = 401, description = "Gateway secret missing/invalid (when configured), or ticket is invalid, expired, already consumed, or session revoked", body = ProblemDetails),
     )
 )]
 pub async fn verify_ws_ticket(
     State(state): State<AppState>,
+    headers: http::HeaderMap,
     Json(req): Json<VerifyWsTicketRequest>,
 ) -> Result<Json<VerifyWsTicketResponse>, ApiError> {
+    // When a gateway secret is configured the endpoint is internal: authenticate the
+    // caller *before* touching the ticket so an outsider can neither read nor burn it.
+    if let Some(expected) = state.settings.auth.ws_gateway_secret.as_ref() {
+        let expected = expected.expose_secret().as_bytes();
+        let presented = headers
+            .get("x-gateway-secret")
+            .map(http::HeaderValue::as_bytes)
+            .unwrap_or_default();
+        let authorised = presented.len() == expected.len()
+            && bool::from(subtle::ConstantTimeEq::ct_eq(presented, expected));
+        if !authorised {
+            return Err(crate::application::error::AppError::Unauthenticated.into());
+        }
+    }
+
     let payload = state.verify_ws_ticket_use_case.execute(&req.ticket).await?;
     Ok(Json(payload.into()))
 }

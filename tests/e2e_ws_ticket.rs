@@ -708,7 +708,11 @@ struct TestContext {
 }
 
 async fn setup_test_context() -> TestResult<TestContext> {
-    let env = HashMap::from([
+    setup_test_context_with(&[]).await
+}
+
+async fn setup_test_context_with(extra_env: &[(&str, &str)]) -> TestResult<TestContext> {
+    let mut env = HashMap::from([
         (
             "DATABASE_URL".to_owned(),
             "postgres://u:p@localhost:5432/db".to_owned(),
@@ -723,6 +727,11 @@ async fn setup_test_context() -> TestResult<TestContext> {
             TEST_AES.to_owned(),
         ),
     ]);
+    env.extend(
+        extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
     let settings = Arc::new(Settings::load_from_env(env)?);
     let user_repo = Arc::new(WsTestUserRepo::default());
     let session_repo = Arc::new(WsTestSessionRepo::default());
@@ -1052,6 +1061,126 @@ async fn test_ws_ticket_is_rejected_after_its_session_is_revoked() -> TestResult
         StatusCode::UNAUTHORIZED,
         "a ticket for a revoked session must not be honoured"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ws_ticket_with_mismatched_session_and_subject_is_rejected() -> TestResult {
+    let ctx = setup_test_context().await?;
+    let hasher = Argon2PasswordHasher::new(1024, 1, 1)?;
+
+    let make_user = |email: &str, hash| -> TestResult<User> {
+        let mut u = User::new(EmailAddress::parse(email)?, None, hash);
+        u.status = AccountStatus::Active;
+        Ok(u)
+    };
+    let hash_a = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+    let hash_b = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+    let alice = make_user("ws-alice@example.com", hash_a)?;
+    let bob = make_user("ws-bob@example.com", hash_b)?;
+    ctx.user_repo.create(&alice).await?;
+    ctx.user_repo.create(&bob).await?;
+
+    let alice_session = Session::new(
+        alice.id,
+        "ws_mismatch_hash".to_string(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        None,
+        None,
+        chrono::Duration::days(1),
+    );
+    ctx.session_repo.create(&alice_session).await?;
+
+    // Forged pairing: Bob as subject, Alice's (valid) session id.
+    let ticket = "forged-mismatch-ticket";
+    ctx.token_store
+        .save_ws_ticket(
+            ticket,
+            &korgan::ports::cache::WsTicketPayload::new(
+                bob.id.to_string(),
+                alice_session.id.to_string(),
+                "user",
+            ),
+            15,
+        )
+        .await?;
+
+    let verify_resp: Response = ctx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/ws-ticket/verify")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"ticket":"{ticket}"}}"#)))?,
+        )
+        .await?;
+    assert_eq!(verify_resp.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_ws_ticket_verify_requires_gateway_secret_when_configured() -> TestResult {
+    const SECRET: &str = "gateway-shared-secret-0123456789";
+    let ctx = setup_test_context_with(&[("KORGAN__AUTH__WS_GATEWAY_SECRET", SECRET)]).await?;
+
+    let hasher = Argon2PasswordHasher::new(1024, 1, 1)?;
+    let hash = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+    let mut user = User::new(EmailAddress::parse("ws-gateway@example.com")?, None, hash);
+    user.status = AccountStatus::Active;
+    ctx.user_repo.create(&user).await?;
+    let session = Session::new(
+        user.id,
+        "ws_gateway_hash".to_string(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        None,
+        None,
+        chrono::Duration::days(1),
+    );
+    ctx.session_repo.create(&session).await?;
+    ctx.token_store
+        .save_ws_ticket(
+            "gateway-guarded-ticket",
+            &korgan::ports::cache::WsTicketPayload::new(
+                user.id.to_string(),
+                session.id.to_string(),
+                "user",
+            ),
+            15,
+        )
+        .await?;
+
+    let call = |secret: Option<&'static str>| {
+        let mut b = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/auth/ws-ticket/verify")
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(s) = secret {
+            b = b.header("x-gateway-secret", s);
+        }
+        b.body(Body::from(r#"{"ticket":"gateway-guarded-ticket"}"#))
+    };
+
+    // Missing and wrong secrets are rejected and must NOT burn the ticket.
+    let missing: Response = ctx.app.clone().oneshot(call(None)?).await?;
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let wrong: Response = ctx
+        .app
+        .clone()
+        .oneshot(call(Some("gateway-shared-secret-WRONG-000000"))?)
+        .await?;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    // The correct secret succeeds: the earlier rejected calls did not burn the ticket.
+    let ok: Response = ctx.app.clone().oneshot(call(Some(SECRET))?).await?;
+    assert_eq!(ok.status(), StatusCode::OK);
     Ok(())
 }
 

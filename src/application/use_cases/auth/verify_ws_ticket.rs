@@ -82,6 +82,11 @@ impl VerifyWsTicketUseCase {
             if !session.is_valid(Utc::now()) {
                 return Err(AppError::TokenInvalid);
             }
+            // The session must belong to the ticket's subject; a mismatched pair
+            // (corrupted or forged payload) must never refresh another user's role.
+            if session.user_id.to_string() != payload.sub {
+                return Err(AppError::TokenInvalid);
+            }
         }
 
         if let Some(ref user_repo) = self.user_repo {

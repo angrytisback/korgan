@@ -223,6 +223,18 @@ impl PasswordHasher for Argon2PasswordHasher {
         })?
     }
 
+    fn needs_rehash(&self, hash: &PasswordHash) -> bool {
+        let Ok(parsed) = PhcHash::new(hash.as_str()) else {
+            return false;
+        };
+        let Ok(stored) = Params::try_from(&parsed) else {
+            return false;
+        };
+        stored.m_cost() != self.params.m_cost()
+            || stored.t_cost() != self.params.t_cost()
+            || stored.p_cost() != self.params.p_cost()
+    }
+
     async fn verify_against_dummy_hash(&self, password: &RawPassword) -> Result<(), PortError> {
         let _ = self.verify_password(password, &self.dummy_hash).await?;
         Ok(())
@@ -239,6 +251,20 @@ mod tests {
     use super::*;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn needs_rehash_detects_weaker_parameters_only() -> TestResult {
+        let weak = Argon2PasswordHasher::new(1024, 1, 1)?;
+        let strong = Argon2PasswordHasher::new(2048, 2, 1)?;
+        let raw = RawPassword::new("CorrectPassword123!")?;
+        let weak_hash = weak.hash_password(&raw).await?;
+        let strong_hash = strong.hash_password(&raw).await?;
+
+        assert!(!weak.needs_rehash(&weak_hash));
+        assert!(strong.needs_rehash(&weak_hash));
+        assert!(!strong.needs_rehash(&strong_hash));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn hashes_and_verifies_password() -> TestResult {

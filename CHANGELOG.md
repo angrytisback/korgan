@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   canonicalises IPv4-mapped IPv6 addresses before matching trusted CIDRs.
 - HIBP range queries request response padding; padding rows never count as a breach.
 - Mail subjects can no longer carry CR/LF.
+- `POST /auth/ws-ticket/verify` now enforces `auth.ws_gateway_secret` (`X-Gateway-Secret`
+  header, constant-time compare) when configured, before the ticket is touched; the setting
+  was previously validated but never applied. Tickets are also rejected when the session
+  does not belong to the ticket's subject. Production start-up warns when it is unset.
+- `/mfa/enable` and `/mfa/disable` share the MFA brute-force rate limit.
+- Start-up warns when `hibp.fail_open` is enabled in production.
+- Password hashes created with weaker Argon2 parameters than the deployment's current
+  settings are upgraded transparently on the next successful login (compare-and-set, no
+  password-history entry, best-effort so it can never fail a login).
+- Ticket verification, admin ban/unban and MFA flows now also have regression tests for
+  the wiring bugs fixed above.
 
 ### Changed
 - Migration `0011`: drops a redundant unique index on `audit_logs.entry_hash` and adds

@@ -359,6 +359,36 @@ impl UserRepository for PostgresUserRepository {
         Ok(())
     }
 
+    async fn rehash_password(
+        &self,
+        user_id: &UserId,
+        expected_old: &PasswordHash,
+        new_hash: &PasswordHash,
+    ) -> Result<bool, PortError> {
+        let mut conn = self.conn().await?;
+        // Compare-and-set on the old hash: a concurrent password change/reset wins and is
+        // never overwritten by this opportunistic parameter upgrade. Only `password_hash`
+        // and `updated_at` change; password history is intentionally untouched.
+        let result = sqlx::query(
+            r#"
+            UPDATE users SET
+                password_hash = $3,
+                updated_at = $4
+            WHERE id = $1
+              AND password_hash = $2
+            "#,
+        )
+        .bind(user_id.to_uuid())
+        .bind(expected_old.as_str())
+        .bind(new_hash.as_str())
+        .bind(Utc::now())
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "rehash password"))?;
+
+        Ok(result.rows_affected() == 1)
+    }
+
     async fn get_password_history(
         &self,
         user_id: &UserId,

@@ -50,6 +50,21 @@ pub trait UserRepository: Send + Sync + 'static {
         history_depth: u16,
     ) -> Result<(), PortError>;
 
+    /// Replaces `expected_old` with `new_hash` only if the stored hash still equals
+    /// `expected_old` (compare-and-set), without touching password history or any other
+    /// column. Used to upgrade hashes created with outdated Argon2 parameters.
+    ///
+    /// Returns `true` when the row was updated, `false` when the stored hash had changed
+    /// concurrently (the newer value is kept) or the backend does not support upgrades.
+    async fn rehash_password(
+        &self,
+        _user_id: &UserId,
+        _expected_old: &PasswordHash,
+        _new_hash: &PasswordHash,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
     /// Retrieves recent password hashes from history for password reuse checks.
     async fn get_password_history(
         &self,

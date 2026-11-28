@@ -153,8 +153,21 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
         )
         // Multi-Factor Authentication
         .route("/mfa/setup", post(mfa::setup))
-        .route("/mfa/enable", post(mfa::enable))
-        .route("/mfa/disable", post(mfa::disable))
+        // Both accept a TOTP code, so they share the MFA brute-force budget.
+        .route(
+            "/mfa/enable",
+            post(mfa::enable).route_layer(from_fn_with_state(
+                (state.clone(), EndpointLimit::MfaVerify),
+                endpoint_rate_limit_middleware,
+            )),
+        )
+        .route(
+            "/mfa/disable",
+            post(mfa::disable).route_layer(from_fn_with_state(
+                (state.clone(), EndpointLimit::MfaVerify),
+                endpoint_rate_limit_middleware,
+            )),
+        )
         // Sessions
         .route(
             "/sessions",

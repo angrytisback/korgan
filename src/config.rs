@@ -522,8 +522,12 @@ pub struct AuthSettings {
     pub password_history_depth: u16,
     /// Grace period before a `pending_deletion` account is purged.
     pub account_deletion_grace_days: u32,
-    /// Shared secret authenticating internal realtime gateways calling `/api/v1/auth/ws-ticket/verify`.
-    /// Required at runtime in `production` to verify WebSocket tickets over HTTP.
+    /// Shared secret authenticating internal realtime gateways calling `/api/v1/auth/ws-ticket/verify`
+    /// (sent as the `X-Gateway-Secret` header, compared in constant time).
+    ///
+    /// When unset the endpoint is unauthenticated (tickets remain single-use, 256-bit and
+    /// 15 s lived); `production` start-up logs a warning. Set it whenever the endpoint is
+    /// reachable from outside the gateway network.
     #[serde(default)]
     pub ws_gateway_secret: Option<SecretString>,
 }

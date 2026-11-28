@@ -351,7 +351,35 @@ impl LoginUseCase {
             return Err(AppError::InvalidCredentials);
         }
 
+        self.upgrade_stale_password_hash(user, maybe_password).await;
+
         Ok(())
+    }
+
+    /// Transparently re-hashes a verified password whose stored hash predates the
+    /// current Argon2 parameters. Strictly best-effort: a failure here must never fail
+    /// the login (the credentials were already proven valid), so errors are only logged.
+    async fn upgrade_stale_password_hash(&self, user: &User, password: Option<&RawPassword>) {
+        let (Some(password), Some(old_hash)) = (password, user.password_hash.as_ref()) else {
+            return;
+        };
+        if !self.password_hasher.needs_rehash(old_hash) {
+            return;
+        }
+        let new_hash = match self.password_hasher.hash_password(password).await {
+            Ok(hash) => hash,
+            Err(error) => {
+                tracing::warn!(user_id = %user.id, %error, "password hash upgrade: hashing failed");
+                return;
+            }
+        };
+        if let Err(error) = self
+            .user_repo
+            .rehash_password(&user.id, old_hash, &new_hash)
+            .await
+        {
+            tracing::warn!(user_id = %user.id, %error, "password hash upgrade: persist failed");
+        }
     }
 
     async fn issue_mfa_challenge(

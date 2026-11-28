@@ -148,6 +148,18 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
     let totp_service: Arc<dyn TotpService> = Arc::new(Rfc6238TotpService::new());
 
     // 5. External Services (HIBP & Mail & OAuth) — strictly fail-closed, zero silent fallbacks
+    if settings.is_production() && settings.auth.ws_gateway_secret.is_none() {
+        tracing::warn!(
+            "auth.ws_gateway_secret is not set: /api/v1/auth/ws-ticket/verify is callable \
+             without gateway authentication; restrict it at the network edge or set the secret"
+        );
+    }
+    if settings.hibp.enabled && settings.hibp.fail_open && settings.is_production() {
+        tracing::warn!(
+            "hibp.fail_open is enabled in production: breached-password screening is skipped \
+             whenever the HIBP API is unreachable (NIST SP 800-63B weakening)"
+        );
+    }
     let hibp_client: Arc<dyn HibpClient> = if settings.hibp.enabled {
         Arc::new(ReqwestHibpClient::with_options(
             settings.hibp.api_url.clone(),
