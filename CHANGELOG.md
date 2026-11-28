@@ -31,7 +31,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new password-reset request now invalidates the user's previous reset token (only the
   latest e-mailed link is redeemable), and no e-mail is sent when the token could not be
   persisted (the response stays uniform to avoid account enumeration).
-- Docker builds use `cargo build --locked`.
+- **Federated login no longer bypasses MFA.** An OAuth/OIDC login onto an account with MFA
+  enabled now returns an MFA challenge (`mfa_ticket`, no tokens, no cookies) from
+  `GET/POST /auth/oauth/{provider}/callback` instead of a session; completing it through
+  `POST /auth/mfa/verify` records `amr = ["oauth", "mfa"]` (password logins keep
+  `["pwd", "mfa"]`). **Breaking for clients:** the callback response is now the same
+  `LoginResponse` shape as `POST /auth/login` (tokens or `mfa_ticket`).
+- Refused or failed federated logins (provider exchange failure, account resolution
+  refusal such as linking onto an MFA-protected account) are written to the audit log.
+- Docker builds use `cargo build --locked`; base images are pinned by digest.
+- Access-token expiry arithmetic saturates instead of overflowing.
 - Ticket verification, admin ban/unban and MFA flows now also have regression tests for
   the wiring bugs fixed above.
 

@@ -1307,6 +1307,130 @@ async fn test_login_timing_mitigation_and_lockout() -> TestResult {
     Ok(())
 }
 
+/// Completing an MFA challenge that followed a federated (OAuth) first factor records
+/// `oauth` + `mfa` in the session `amr`, never a fabricated `pwd`.
+#[tokio::test]
+async fn test_mfa_verify_after_oauth_first_factor_records_oauth_amr() -> TestResult {
+    use korgan::application::use_cases::token_utils::{
+        PrimaryFactor, encode_mfa_ticket_value, hash_token,
+    };
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let totp_service = Arc::new(MockTotpService);
+    let secret_cipher = Arc::new(MockSecretCipher);
+    let (event_bus, _rx) = EventBus::new(100);
+
+    let mut user = User::new(EmailAddress::parse("oauth.mfa@example.com")?, None, None);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+    SetupTotpUseCase::new(
+        user_repo.clone(),
+        totp_service.clone(),
+        token_store.clone(),
+        Arc::new(MockSecretCipher),
+        "Korgan".to_owned(),
+        Duration::from_secs(900),
+    )
+    .execute(SetupTotpCommand {
+        user_id: user.id,
+        request_id: RequestId::new(),
+    })
+    .await?;
+    let enabled = EnableTotpUseCase::new(
+        user_repo.clone(),
+        totp_service.clone(),
+        secret_cipher.clone(),
+        token_store.clone(),
+        event_bus.clone(),
+    )
+    .execute(EnableTotpCommand {
+        user_id: user.id,
+        code: "123456".to_owned(),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    })
+    .await?;
+
+    let verify = VerifyMfaLoginUseCase::new(
+        user_repo.clone(),
+        session_repo.clone(),
+        totp_service,
+        secret_cipher,
+        Arc::new(MockTokenSigner),
+        token_store.clone(),
+        event_bus,
+        Duration::from_secs(900),
+        Duration::from_secs(86400),
+        "https://api.iam.dev".to_owned(),
+        "api".to_owned(),
+        5,
+        Duration::from_secs(900),
+    );
+
+    let seed = |raw: &str, value: String| {
+        let key = format!("mfa_ticket:{}", hash_token(raw));
+        let store = token_store.clone();
+        async move {
+            store
+                .set_token(&key, &value, Duration::from_secs(300))
+                .await
+        }
+    };
+    let command = |ticket: &str, code: String| VerifyMfaLoginCommand {
+        mfa_ticket: ticket.to_owned(),
+        code,
+        ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        user_agent: None,
+        device_name: None,
+        request_id: RequestId::new(),
+    };
+
+    // OAuth first factor -> amr = [oauth, mfa]
+    seed(
+        "oauth-ticket",
+        encode_mfa_ticket_value(&user.id, PrimaryFactor::OAuth),
+    )
+    .await?;
+    let tokens = verify
+        .execute(command("oauth-ticket", enabled.backup_codes[0].clone()))
+        .await?;
+    let session = session_repo
+        .find_by_id(&tokens.session_id)
+        .await?
+        .ok_or("session missing")?;
+    assert_eq!(
+        session.amr.iter().map(|a| a.as_ref()).collect::<Vec<_>>(),
+        ["oauth", "mfa"]
+    );
+
+    // Legacy bare-UUID tickets (password first factor) still resolve to [pwd, mfa].
+    seed("pwd-ticket", user.id.to_string()).await?;
+    let tokens = verify
+        .execute(command("pwd-ticket", enabled.backup_codes[1].clone()))
+        .await?;
+    let session = session_repo
+        .find_by_id(&tokens.session_id)
+        .await?
+        .ok_or("session missing")?;
+    assert_eq!(
+        session.amr.iter().map(|a| a.as_ref()).collect::<Vec<_>>(),
+        ["pwd", "mfa"]
+    );
+
+    // An unknown first-factor suffix must be refused, not downgraded.
+    seed("forged-ticket", format!("{}:passkey", user.id)).await?;
+    assert!(
+        verify
+            .execute(command("forged-ticket", enabled.backup_codes[2].clone()))
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_login_upgrades_a_hash_created_with_weaker_argon2_parameters() -> TestResult {
     let user_repo = Arc::new(MockUserRepository::default());

@@ -12,7 +12,7 @@ use cookie::time::Duration as CookieDuration;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::auth::{AuthTokensResponse, deliver_auth_tokens};
+use super::auth::{LoginResponse, deliver_auth_tokens};
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
 use crate::adapters::inbound::http::extractors::ClientMetadata;
 use crate::adapters::inbound::http::state::AppState;
@@ -106,7 +106,7 @@ pub async fn generate_url(
         OAuthCallbackQuery
     ),
     responses(
-        (status = 200, description = "Authentication successful; tokens issued", body = AuthTokensResponse),
+        (status = 200, description = "Authentication successful (tokens issued), or an MFA challenge when the account has MFA enabled", body = LoginResponse),
         (status = 401, description = "Invalid credentials or code exchange failed", body = ProblemDetails),
         (status = 403, description = "Invalid or expired anti-CSRF state parameter", body = ProblemDetails),
         (status = 422, description = "Validation failed", body = ProblemDetails),
@@ -133,7 +133,7 @@ pub async fn callback(
         ("provider" = String, Path, description = "OAuth provider ('apple', 'google', or 'github')", example = "apple")
     ),
     responses(
-        (status = 200, description = "Authentication successful; tokens issued", body = AuthTokensResponse),
+        (status = 200, description = "Authentication successful (tokens issued), or an MFA challenge when the account has MFA enabled", body = LoginResponse),
         (status = 401, description = "Invalid credentials or code exchange failed", body = ProblemDetails),
         (status = 403, description = "Invalid or expired anti-CSRF state parameter", body = ProblemDetails),
         (status = 422, description = "Validation failed", body = ProblemDetails),
@@ -178,7 +178,7 @@ async fn handle_oauth_callback(
         .build();
     let cleared_jar = jar.add(clear_host_cookie);
 
-    let execute_result: Result<crate::application::dto::AuthTokensResult, ApiError> = async {
+    let execute_result: Result<crate::application::dto::LoginOutcome, ApiError> = async {
         let provider = OAuthProvider::parse(&provider_str)?;
         let cmd = OAuthCallbackCommand {
             provider,
@@ -199,11 +199,20 @@ async fn handle_oauth_callback(
     .await;
 
     match execute_result {
-        Ok(tokens) => {
+        Ok(crate::application::dto::LoginOutcome::Authenticated(tokens)) => {
             let (final_jar, response) =
                 deliver_auth_tokens(cleared_jar, tokens, metadata.client_type, &state);
-            (final_jar, Json(response).into_response())
+            (
+                final_jar,
+                Json(LoginResponse::Authenticated(response)).into_response(),
+            )
         }
+        // MFA-protected account: no tokens and no cookies yet, only the single-use
+        // ticket to present to `POST /auth/mfa/verify`.
+        Ok(crate::application::dto::LoginOutcome::MfaRequired(challenge)) => (
+            cleared_jar,
+            Json(LoginResponse::MfaRequired(challenge.into())).into_response(),
+        ),
         Err(err) => (cleared_jar, err.into_response()),
     }
 }

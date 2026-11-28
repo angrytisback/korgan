@@ -317,7 +317,7 @@ impl FinishPasskeyLoginUseCase {
             sid: session.id,
             iss: self.issuer.clone(),
             aud: self.audience.clone(),
-            exp: iat + expires_in,
+            exp: iat.saturating_add(expires_in),
             iat,
             jti: Uuid::now_v7().to_string(),
             auth_time: session.created_at.timestamp(),

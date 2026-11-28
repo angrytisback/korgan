@@ -3,7 +3,9 @@
 # ==============================================================================
 # STAGE 1: Builder (Alpine Linux, static musl target matching TARGETARCH)
 # ==============================================================================
-FROM rust:alpine AS builder
+# Base images are pinned by digest for reproducible, tamper-evident builds; Dependabot
+# (docker ecosystem) proposes digest bumps. The tag is kept for readability only.
+FROM rust:alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 
 # Install build dependencies required for native C/C++ compilation (ring, aws-lc-sys, openssl)
 RUN apk add --no-cache \
@@ -47,7 +49,7 @@ RUN case "${TARGETARCH:-amd64}" in \
 # ==============================================================================
 # STAGE 2: Distroless Minimal Static Runtime
 # ==============================================================================
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 WORKDIR /app
 

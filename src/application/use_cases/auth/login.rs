@@ -10,7 +10,9 @@ use validator::Validate;
 
 use crate::application::dto::{AuthTokensResult, LoginCommand, LoginOutcome, MfaChallengeResult};
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::generate_opaque_token;
+use crate::application::use_cases::token_utils::{
+    PrimaryFactor, encode_mfa_ticket_value, generate_opaque_token,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog, Session, User};
@@ -392,7 +394,7 @@ impl LoginUseCase {
         self.token_store
             .set_token(
                 &ticket_key,
-                &user_id.to_string(),
+                &encode_mfa_ticket_value(&user_id, PrimaryFactor::Password),
                 self.config.mfa_ticket_ttl,
             )
             .await?;

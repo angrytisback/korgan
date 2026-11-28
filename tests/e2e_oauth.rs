@@ -911,6 +911,7 @@ struct TestContext {
     session_repo: Arc<OAuthTestSessionRepo>,
     oauth_repo: Arc<OAuthTestAccountRepo>,
     token_store: Arc<OAuthTestTokenStore>,
+    audit_repo: Arc<OAuthTestAuditRepo>,
     google_provider: Arc<MockOAuthProvider>,
     github_provider: Arc<MockOAuthProvider>,
 }
@@ -1020,7 +1021,7 @@ async fn setup_app() -> TestResult<TestContext> {
         settings,
         user_repo.clone(),
         session_repo.clone(),
-        audit_repo,
+        audit_repo.clone(),
         oauth_repo.clone(),
         passkey_repo,
         token_store.clone(),
@@ -1046,6 +1047,7 @@ async fn setup_app() -> TestResult<TestContext> {
         session_repo,
         oauth_repo,
         token_store,
+        audit_repo,
         google_provider,
         github_provider,
     })
@@ -1403,6 +1405,118 @@ async fn test_oauth_email_link_refused_for_mfa_protected_account() -> TestResult
             .await?
             .is_none(),
         "no OAuth link may be created for an MFA-protected account"
+    );
+
+    // The refusal must leave an audit trail (the worker drains asynchronously).
+    let mut audited = false;
+    for _ in 0..40 {
+        audited = ctx
+            .audit_repo
+            .logs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|l| {
+                l.event_type == "login_failed"
+                    && l.metadata["reason"] == "account_resolution_refused"
+                    && l.metadata["provider"] == "github"
+            });
+        if audited {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(audited, "a refused federated login must be audited");
+    Ok(())
+}
+
+/// A federated login onto an account that already has MFA enabled proves only the
+/// first factor: the callback must answer with an MFA challenge and issue neither
+/// tokens, cookies nor a session.
+#[tokio::test]
+async fn test_oauth_login_on_mfa_protected_account_returns_an_mfa_challenge() -> TestResult {
+    let ctx = setup_app().await?;
+
+    let email = EmailAddress::parse("mfa.linked@example.com")?;
+    let mut user = User::new(email.clone(), None, None);
+    user.status = AccountStatus::Active;
+    user.email_verified_at = Some(chrono::Utc::now());
+    user.enable_mfa(chrono::Utc::now());
+    ctx.user_repo.create(&user).await?;
+    // The OAuth identity was linked earlier (e.g. before MFA was enabled).
+    ctx.oauth_repo
+        .link_oauth_account(
+            None,
+            &korgan::domain::entities::OAuthAccount::new(
+                user.id,
+                OAuthProvider::GitHub,
+                "github-id-mfa-linked".to_owned(),
+            ),
+        )
+        .await?;
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/auth/oauth/github/url")
+        .body(Body::empty())?;
+    let res = send_request(&ctx.app, req).await?;
+    let url_resp: OAuthUrlResponse = json_body(res).await?;
+
+    let auth_code = "github_code_mfa_linked";
+    ctx.github_provider.register_profile(
+        auth_code,
+        OAuthProfile {
+            provider: OAuthProvider::GitHub,
+            provider_user_id: "github-id-mfa-linked".to_owned(),
+            email: email.clone(),
+            name: None,
+        },
+    )?;
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/auth/oauth/github/callback?code={}&state={}",
+            auth_code, url_resp.state
+        ))
+        .header("Cookie", format!("__Host-oauth_state={}", url_resp.state))
+        .body(Body::empty())?;
+    let res = send_request(&ctx.app, req).await?;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // No auth cookie may be set; only the oauth_state clearing cookie is allowed.
+    for value in res.headers().get_all("set-cookie") {
+        let cookie = value.to_str()?;
+        assert!(
+            cookie.starts_with("__Host-oauth_state="),
+            "unexpected cookie on an MFA challenge: {cookie}"
+        );
+    }
+    let body: serde_json::Value = json_body(res).await?;
+    assert!(body["mfa_ticket"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(body.get("access_token").is_none());
+    assert!(body.get("refresh_token").is_none());
+
+    // The single-use ticket remembers that the first factor was OAuth.
+    let tickets: Vec<String> = ctx
+        .token_store
+        .tokens
+        .lock()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|(k, _)| k.starts_with("mfa_ticket:"))
+        .map(|(_, v)| v.clone())
+        .collect();
+    assert_eq!(tickets, vec![format!("{}:oauth", user.id)]);
+
+    // And no session exists yet.
+    assert!(
+        ctx.session_repo
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .is_empty(),
+        "no session may exist before the second factor is verified"
     );
     Ok(())
 }

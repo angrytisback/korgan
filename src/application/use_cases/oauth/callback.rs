@@ -7,10 +7,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use smallvec::smallvec;
 
-use crate::application::dto::{AuthTokensResult, OAuthCallbackCommand};
+use crate::application::dto::{
+    AuthTokensResult, LoginOutcome, MfaChallengeResult, OAuthCallbackCommand,
+};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    SESSION_BLACKLIST_TTL, blacklist_sessions, generate_opaque_token,
+    PrimaryFactor, SESSION_BLACKLIST_TTL, blacklist_sessions, encode_mfa_ticket_value,
+    generate_opaque_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::{
@@ -35,6 +38,7 @@ pub struct OAuthCallbackUseCase {
     event_bus: EventBus,
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
+    mfa_ticket_ttl: Duration,
     jwt_issuer: Cow<'static, str>,
     jwt_audience: Cow<'static, str>,
 }
@@ -63,6 +67,7 @@ impl OAuthCallbackUseCase {
         event_bus: EventBus,
         access_token_ttl: Duration,
         refresh_token_ttl: Duration,
+        mfa_ticket_ttl: Duration,
         jwt_issuer: impl Into<Cow<'static, str>>,
         jwt_audience: impl Into<Cow<'static, str>>,
     ) -> Self {
@@ -78,6 +83,7 @@ impl OAuthCallbackUseCase {
             event_bus,
             access_token_ttl,
             refresh_token_ttl,
+            mfa_ticket_ttl,
             jwt_issuer: jwt_issuer.into(),
             jwt_audience: jwt_audience.into(),
         }
@@ -96,7 +102,10 @@ impl OAuthCallbackUseCase {
     ///
     /// Returns [`AppError::Forbidden`] if the state token is invalid/expired (CSRF attempt),
     /// or other [`AppError`] variants if code exchange or database operations fail.
-    pub async fn execute(&self, cmd: OAuthCallbackCommand) -> Result<AuthTokensResult, AppError> {
+    ///
+    /// Accounts with MFA enabled never receive tokens from a federated login alone:
+    /// they get [`LoginOutcome::MfaRequired`] and must complete the second factor.
+    pub async fn execute(&self, cmd: OAuthCallbackCommand) -> Result<LoginOutcome, AppError> {
         let res = self.execute_internal(cmd).await;
         match &res {
             Ok(_) => {
@@ -109,17 +118,91 @@ impl OAuthCallbackUseCase {
         res
     }
 
-    async fn execute_internal(
-        &self,
-        cmd: OAuthCallbackCommand,
-    ) -> Result<AuthTokensResult, AppError> {
-        let profile = self.validate_state_and_exchange(&cmd).await?;
+    async fn execute_internal(&self, cmd: OAuthCallbackCommand) -> Result<LoginOutcome, AppError> {
+        let profile = match self.validate_state_and_exchange(&cmd).await {
+            Ok(profile) => profile,
+            Err(error) => {
+                // State/cookie failures are already audited inside; this covers a failed
+                // provider exchange so every refused callback leaves a trace.
+                if !matches!(error, AppError::Forbidden) {
+                    self.record_refusal(&cmd, None, "provider_exchange_failed")
+                        .await;
+                }
+                return Err(error);
+            }
+        };
         let now = Utc::now();
-        let user = self
-            .resolve_or_link_user(cmd.provider, profile, now)
+        let provider = cmd.provider;
+        let user = match self.resolve_or_link_user(provider, profile, now).await {
+            Ok(user) => user,
+            Err(error) => {
+                self.record_refusal(&cmd, None, "account_resolution_refused")
+                    .await;
+                return Err(error);
+            }
+        };
+
+        if user.mfa_enabled {
+            return self.issue_mfa_challenge(user.id, &cmd).await;
+        }
+
+        self.issue_oauth_session_tokens(user.id, cmd, now)
+            .await
+            .map(LoginOutcome::Authenticated)
+    }
+
+    /// Records a refused federated login (never carries the provider profile or tokens).
+    async fn record_refusal(
+        &self,
+        cmd: &OAuthCallbackCommand,
+        user_id: Option<crate::domain::value_objects::UserId>,
+        reason: &str,
+    ) {
+        self.event_bus
+            .record_audit(AuditLog::new(
+                user_id,
+                Some(cmd.ip_address),
+                cmd.user_agent.clone(),
+                cmd.request_id,
+                audit_events::LOGIN_FAILED,
+                AuditEventStatus::Blocked,
+                serde_json::json!({ "reason": reason, "provider": cmd.provider.as_str() }),
+            ))
+            .await;
+    }
+
+    /// The federated login proved the first factor only: hand out a single-use MFA
+    /// ticket that remembers the first factor was `oauth`.
+    async fn issue_mfa_challenge(
+        &self,
+        user_id: crate::domain::value_objects::UserId,
+        cmd: &OAuthCallbackCommand,
+    ) -> Result<LoginOutcome, AppError> {
+        let (raw_ticket, ticket_hash) = generate_opaque_token();
+        self.token_store
+            .set_token(
+                &format!("mfa_ticket:{ticket_hash}"),
+                &encode_mfa_ticket_value(&user_id, PrimaryFactor::OAuth),
+                self.mfa_ticket_ttl,
+            )
             .await?;
 
-        self.issue_oauth_session_tokens(user.id, cmd, now).await
+        self.event_bus
+            .record_audit(AuditLog::new(
+                Some(user_id),
+                Some(cmd.ip_address),
+                cmd.user_agent.clone(),
+                cmd.request_id,
+                audit_events::MFA_CHALLENGED,
+                AuditEventStatus::Success,
+                serde_json::json!({ "mfa_type": "totp", "first_factor": "oauth" }),
+            ))
+            .await;
+
+        Ok(LoginOutcome::MfaRequired(MfaChallengeResult {
+            mfa_ticket: raw_ticket,
+            expires_in_secs: self.mfa_ticket_ttl.as_secs(),
+        }))
     }
 
     async fn validate_state_and_exchange(
@@ -353,7 +436,7 @@ impl OAuthCallbackUseCase {
             sid: session.id,
             iss: self.jwt_issuer.clone(),
             aud: self.jwt_audience.clone(),
-            exp: iat + expires_in,
+            exp: iat.saturating_add(expires_in),
             iat,
             jti: uuid::Uuid::now_v7().to_string(),
             auth_time: session.created_at.timestamp(),

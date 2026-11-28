@@ -225,7 +225,7 @@ impl RefreshSessionUseCase {
         // Issue fresh access token
         let access_ttl_secs = i64::try_from(self.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
         let iat = now.timestamp();
-        let exp = iat + access_ttl_secs;
+        let exp = iat.saturating_add(access_ttl_secs);
         let jti = uuid::Uuid::now_v7().to_string();
 
         // Preserve persisted AMR from the rotated session row (or in-memory session).

@@ -1111,10 +1111,42 @@ async fn test_vuln09_mfa_enablement_atomicity_with_injected_failures() -> TestRe
 // SECTION 4: Real PostgreSQL Transaction Rollback Verification
 // ===========================================================================
 
+/// Runs a live-database test body in its own task so that a panic or an early `?`
+/// cannot skip cleanup, then ALWAYS removes everything these tests may have left in
+/// the shared database: the injected failure trigger/function and the throw-away
+/// users (their `user_mfa` rows go with them via `ON DELETE CASCADE`).
+async fn with_cleanup<F>(pool: &PgPool, body: F) -> TestResult
+where
+    F: std::future::Future<Output = TestResult> + 'static,
+{
+    // `TestResult` is not `Send`, so the body runs on a `LocalSet`; a panic inside it is
+    // still captured by the `JoinHandle` instead of unwinding past the cleanup below.
+    let local = tokio::task::LocalSet::new();
+    let outcome = local
+        .run_until(async { tokio::task::spawn_local(body).await })
+        .await;
+
+    let _ = sqlx::query("DROP TRIGGER IF EXISTS trg_abort_mfa_specific ON users")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DROP FUNCTION IF EXISTS abort_mfa_update_specific()")
+        .execute(pool)
+        .await;
+    let _ = sqlx::query(
+        "DELETE FROM users WHERE email LIKE 'pg\\_mfa\\_%@example.com' \
+            OR email LIKE 'pg\\_trig\\_%@example.com'",
+    )
+    .execute(pool)
+    .await;
+
+    match outcome {
+        Ok(result) => result,
+        Err(join_error) => Err(format!("live database test aborted: {join_error}").into()),
+    }
+}
+
 #[tokio::test]
 async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
-    use korgan::adapters::outbound::postgres::PostgresUserRepository;
-
     let Ok(db_url) = std::env::var("KORGAN_TEST_DATABASE_URL") else {
         eprintln!("Skipping live postgres test: KORGAN_TEST_DATABASE_URL is not set");
         return Ok(());
@@ -1126,6 +1158,12 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
             return Ok(());
         }
     };
+
+    with_cleanup(&pool, enable_mfa_atomic_rollback_body(pool.clone())).await
+}
+
+async fn enable_mfa_atomic_rollback_body(pool: PgPool) -> TestResult {
+    use korgan::adapters::outbound::postgres::PostgresUserRepository;
 
     let repo = PostgresUserRepository::new(pool.clone());
     let user_id = UserId::new();
@@ -1219,8 +1257,6 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
 
 #[tokio::test]
 async fn test_vuln09_real_postgres_injected_trigger_failure_rollback() -> TestResult {
-    use korgan::adapters::outbound::postgres::PostgresUserRepository;
-
     let Ok(db_url) = std::env::var("KORGAN_TEST_DATABASE_URL") else {
         eprintln!("Skipping live postgres test: KORGAN_TEST_DATABASE_URL is not set");
         return Ok(());
@@ -1232,6 +1268,12 @@ async fn test_vuln09_real_postgres_injected_trigger_failure_rollback() -> TestRe
             return Ok(());
         }
     };
+
+    with_cleanup(&pool, injected_trigger_failure_rollback_body(pool.clone())).await
+}
+
+async fn injected_trigger_failure_rollback_body(pool: PgPool) -> TestResult {
+    use korgan::adapters::outbound::postgres::PostgresUserRepository;
 
     let repo = PostgresUserRepository::new(pool.clone());
     let user_id = UserId::new();

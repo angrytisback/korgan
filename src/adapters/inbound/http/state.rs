@@ -299,6 +299,7 @@ fn build_oauth_and_passkey_use_cases(
         event_bus.clone(),
         Duration::from_secs(auth.access_token_ttl_secs),
         Duration::from_secs(auth.refresh_token_ttl_secs),
+        Duration::from_secs(auth.mfa_challenge_ttl_secs),
         auth.issuer.clone(),
         auth.audience.clone(),
     );

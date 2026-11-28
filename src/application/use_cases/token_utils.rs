@@ -16,6 +16,55 @@ use crate::ports::cache::TokenStore;
 use crate::ports::errors::PortError;
 use crate::ports::services::SecretCipher;
 
+/// First authentication factor that preceded an MFA challenge. Carried in the
+/// single-use `mfa_ticket` so the session that the second factor completes records
+/// the factor that was actually used (`pwd` vs `oauth`) in its `amr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimaryFactor {
+    /// Email + password.
+    Password,
+    /// Federated login through an OAuth/OIDC provider.
+    OAuth,
+}
+
+impl PrimaryFactor {
+    /// RFC 8176 `amr` value recorded for this factor.
+    #[must_use]
+    pub const fn amr(self) -> &'static str {
+        match self {
+            Self::Password => "pwd",
+            Self::OAuth => "oauth",
+        }
+    }
+}
+
+/// Encodes the value stored under `mfa_ticket:*`. Password tickets keep the legacy
+/// bare-UUID form so tickets issued by an older instance during a rolling deploy remain valid.
+#[must_use]
+pub fn encode_mfa_ticket_value(
+    user_id: &crate::domain::value_objects::UserId,
+    factor: PrimaryFactor,
+) -> String {
+    match factor {
+        PrimaryFactor::Password => user_id.to_string(),
+        PrimaryFactor::OAuth => format!("{user_id}:oauth"),
+    }
+}
+
+/// Decodes a value produced by [`encode_mfa_ticket_value`]. Unknown suffixes are
+/// rejected (`None`) rather than silently downgraded to a weaker assumption.
+#[must_use]
+pub fn decode_mfa_ticket_value(
+    value: &str,
+) -> Option<(crate::domain::value_objects::UserId, PrimaryFactor)> {
+    let (id, factor) = match value.split_once(':') {
+        None => (value, PrimaryFactor::Password),
+        Some((id, "oauth")) => (id, PrimaryFactor::OAuth),
+        Some(_) => return None,
+    };
+    id.parse().ok().map(|user_id| (user_id, factor))
+}
+
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const BACKUP_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
@@ -264,6 +313,38 @@ pub fn generate_backup_codes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mfa_ticket_value_round_trips_and_keeps_the_legacy_password_form() {
+        let id = crate::domain::value_objects::UserId::new();
+        let pwd = encode_mfa_ticket_value(&id, PrimaryFactor::Password);
+        assert_eq!(
+            pwd,
+            id.to_string(),
+            "legacy bare-UUID form must be preserved"
+        );
+        assert_eq!(
+            decode_mfa_ticket_value(&pwd),
+            Some((id, PrimaryFactor::Password))
+        );
+
+        let oauth = encode_mfa_ticket_value(&id, PrimaryFactor::OAuth);
+        assert_eq!(
+            decode_mfa_ticket_value(&oauth),
+            Some((id, PrimaryFactor::OAuth))
+        );
+        assert_eq!(PrimaryFactor::OAuth.amr(), "oauth");
+        assert_eq!(PrimaryFactor::Password.amr(), "pwd");
+    }
+
+    #[test]
+    fn mfa_ticket_value_rejects_unknown_factors_and_garbage() {
+        let id = crate::domain::value_objects::UserId::new();
+        assert_eq!(decode_mfa_ticket_value(&format!("{id}:passkey")), None);
+        assert_eq!(decode_mfa_ticket_value(&format!("{id}:oauth:x")), None);
+        assert_eq!(decode_mfa_ticket_value("not-a-uuid"), None);
+        assert_eq!(decode_mfa_ticket_value(""), None);
+    }
 
     #[test]
     fn test_generate_and_hash_opaque_token() {

@@ -10,7 +10,9 @@ use validator::Validate;
 
 use crate::application::dto::{AuthTokensResult, VerifyMfaLoginCommand};
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::{generate_opaque_token, hash_token};
+use crate::application::use_cases::token_utils::{
+    PrimaryFactor, decode_mfa_ticket_value, generate_opaque_token, hash_token,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog, Session};
@@ -118,9 +120,12 @@ impl VerifyMfaLoginUseCase {
             return Err(AppError::TokenInvalid);
         };
 
-        let user_id: UserId = user_id_str
-            .parse()
-            .map_err(|e| AppError::internal("invalid user id in token store", e))?;
+        let (user_id, primary_factor) = decode_mfa_ticket_value(&user_id_str).ok_or_else(|| {
+            AppError::internal(
+                "invalid mfa ticket value in token store",
+                "undecodable ticket",
+            )
+        })?;
 
         let user = self
             .user_repo
@@ -139,7 +144,8 @@ impl VerifyMfaLoginUseCase {
             return Err(AppError::InvalidCredentials);
         }
 
-        self.issue_mfa_session_tokens(user.id, cmd, now).await
+        self.issue_mfa_session_tokens(user.id, primary_factor, cmd, now)
+            .await
     }
 
     async fn verify_second_factor(
@@ -245,6 +251,7 @@ impl VerifyMfaLoginUseCase {
     async fn issue_mfa_session_tokens(
         &self,
         user_id: UserId,
+        primary_factor: PrimaryFactor,
         cmd: VerifyMfaLoginCommand,
         now: DateTime<Utc>,
     ) -> Result<AuthTokensResult, AppError> {
@@ -260,7 +267,10 @@ impl VerifyMfaLoginUseCase {
             cmd.device_name.clone(),
             refresh_chrono,
         )
-        .with_amr(smallvec![Cow::Borrowed("pwd"), Cow::Borrowed("mfa")]);
+        .with_amr(smallvec![
+            Cow::Borrowed(primary_factor.amr()),
+            Cow::Borrowed("mfa")
+        ]);
         let audit = AuditLog::new(
             Some(user_id),
             Some(cmd.ip_address),
@@ -292,7 +302,7 @@ impl VerifyMfaLoginUseCase {
 
         let access_ttl_secs = i64::try_from(self.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
         let iat = now.timestamp();
-        let exp = iat + access_ttl_secs;
+        let exp = iat.saturating_add(access_ttl_secs);
         let jti = uuid::Uuid::now_v7().to_string();
 
         let claims = AccessTokenClaims {
