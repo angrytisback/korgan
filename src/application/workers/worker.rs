@@ -8,6 +8,8 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
+use crate::ports::errors::PortError;
+
 use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
 use crate::application::workers::events::AppEvent;
 use crate::application::workers::templates::{MailTemplateEngine, MailTemplateKind};
@@ -338,21 +340,61 @@ impl EventWorker {
     }
 }
 
-/// Delivers one e-mail, bounded by [`MAIL_SEND_TIMEOUT`]; failures are logged.
+/// Delay before each retry of a failed e-mail delivery (so at most `1 + len` attempts).
+const MAIL_RETRY_BACKOFF: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
+
+/// Delivers one e-mail, bounded per attempt by [`MAIL_SEND_TIMEOUT`]; failures are logged.
 async fn deliver_mail(provider: &dyn MailProvider, mail: &OutboundMail) {
-    let send = provider.send_email(&mail.to, &mail.subject, &mail.text, &mail.html);
-    match tokio::time::timeout(MAIL_SEND_TIMEOUT, send).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            error!(error = %e, recipient = %mail.to, kind = mail.kind, "failed to dispatch e-mail");
-        }
-        Err(_) => {
-            error!(
-                timeout_secs = MAIL_SEND_TIMEOUT.as_secs(),
-                recipient = %mail.to,
-                kind = mail.kind,
-                "e-mail delivery timed out"
-            );
+    deliver_mail_with_backoff(provider, mail, &MAIL_RETRY_BACKOFF).await;
+}
+
+/// Sends one e-mail, retrying **explicit transient failures** (the provider answered with
+/// an external-service/availability error) after each delay in `backoff`.
+///
+/// A timeout is deliberately *not* retried: the request may already have reached the
+/// provider, and a second send would deliver a duplicate security e-mail. Non-transient
+/// errors (anything that is not an external-service/availability error) are not retried
+/// either.
+async fn deliver_mail_with_backoff(
+    provider: &dyn MailProvider,
+    mail: &OutboundMail,
+    backoff: &[Duration],
+) {
+    let mut attempt: usize = 0;
+    loop {
+        let send = provider.send_email(&mail.to, &mail.subject, &mail.text, &mail.html);
+        match tokio::time::timeout(MAIL_SEND_TIMEOUT, send).await {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => {
+                let transient = matches!(
+                    e,
+                    PortError::ExternalService { .. } | PortError::ServiceUnavailable { .. }
+                );
+                if let (true, Some(delay)) = (transient, backoff.get(attempt)) {
+                    warn!(
+                        error = %e,
+                        recipient = %mail.to,
+                        kind = mail.kind,
+                        attempt = attempt + 1,
+                        retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "e-mail dispatch failed; retrying"
+                    );
+                    tokio::time::sleep(*delay).await;
+                    attempt += 1;
+                    continue;
+                }
+                error!(error = %e, recipient = %mail.to, kind = mail.kind, attempts = attempt + 1, "failed to dispatch e-mail");
+                return;
+            }
+            Err(_) => {
+                error!(
+                    timeout_secs = MAIL_SEND_TIMEOUT.as_secs(),
+                    recipient = %mail.to,
+                    kind = mail.kind,
+                    "e-mail delivery timed out (not retried: it may have been delivered)"
+                );
+                return;
+            }
         }
     }
 }
@@ -597,9 +639,99 @@ pub async fn join_worker(name: &'static str, handle: tokio::task::JoinHandle<()>
 
 #[cfg(test)]
 mod tests {
-    use super::{join_worker, run_periodic};
+    use super::{OutboundMail, deliver_mail_with_backoff, join_worker, run_periodic};
+    use crate::domain::value_objects::EmailAddress;
+    use crate::ports::errors::PortError;
+    use crate::ports::services::MailProvider;
+    use async_trait::async_trait;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::sync::watch;
+
+    /// Mail provider that replays a scripted sequence of outcomes.
+    struct ScriptedMail {
+        outcomes: Mutex<VecDeque<Result<(), PortError>>>,
+        calls: AtomicUsize,
+    }
+
+    impl ScriptedMail {
+        fn new(outcomes: Vec<Result<(), PortError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into()),
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl MailProvider for ScriptedMail {
+        async fn send_email(
+            &self,
+            _to: &EmailAddress,
+            _subject: &str,
+            _text: &str,
+            _html: &str,
+        ) -> Result<(), PortError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.outcomes
+                .lock()
+                .map_err(|e| PortError::database(e.to_string()))?
+                .pop_front()
+                .unwrap_or(Ok(()))
+        }
+    }
+
+    fn outbound() -> Result<OutboundMail, Box<dyn std::error::Error>> {
+        Ok(OutboundMail {
+            to: EmailAddress::parse("rcpt@example.com")?,
+            subject: "s".to_owned(),
+            text: "t".to_owned(),
+            html: "h".to_owned(),
+            kind: "test",
+        })
+    }
+
+    const FAST: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(1)];
+
+    fn transient() -> PortError {
+        PortError::external_service("mail", "upstream 503", None)
+    }
+
+    #[tokio::test]
+    async fn transient_mail_failures_are_retried_until_success()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let provider = ScriptedMail::new(vec![Err(transient()), Err(transient()), Ok(())]);
+        deliver_mail_with_backoff(&provider, &outbound()?, &FAST).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mail_retries_are_bounded() -> Result<(), Box<dyn std::error::Error>> {
+        let provider = ScriptedMail::new(vec![
+            Err(transient()),
+            Err(transient()),
+            Err(transient()),
+            Err(transient()),
+        ]);
+        deliver_mail_with_backoff(&provider, &outbound()?, &FAST).await;
+        assert_eq!(
+            provider.calls.load(Ordering::SeqCst),
+            3,
+            "1 attempt + 2 retries"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_transient_mail_errors_are_not_retried() -> Result<(), Box<dyn std::error::Error>> {
+        let provider = ScriptedMail::new(vec![Err(PortError::database("local failure"))]);
+        deliver_mail_with_backoff(&provider, &outbound()?, &FAST).await;
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 
     /// A tick that hangs (e.g. DB acquire wait) must not delay shutdown.
     #[tokio::test]

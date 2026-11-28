@@ -73,6 +73,47 @@ const BLACKLIST_SESSION_PREFIX: &[u8; 18] = b"blacklist:session:";
 /// Default retention TTL for blacklisted session keys in cache (30 days).
 pub const SESSION_BLACKLIST_TTL: Duration = Duration::from_hours(720);
 
+/// Revokes a freshly persisted session whose tokens could not be produced (signing failed),
+/// so no usable-looking session row lingers for a client that never received credentials.
+/// Best-effort: the original issuance error is what the caller reports, so a failure here is
+/// only logged.
+pub async fn discard_unissued_session(
+    session_repo: &dyn crate::ports::repositories::SessionRepository,
+    session_id: SessionId,
+) {
+    if let Err(error) = session_repo
+        .revoke_by_id(&session_id, "token_issuance_failed")
+        .await
+    {
+        tracing::warn!(%error, %session_id, "failed to discard a session whose tokens were never issued");
+    }
+}
+
+/// Blacklist write for revocations that are **already committed in the database**.
+///
+/// The session table is the authority (every authenticated request re-validates the
+/// session there), so the Redis blacklist is a fast-path accelerator. A cache failure at
+/// this point must therefore not turn a successful credential change into an error
+/// response (clients would retry a non-idempotent operation): it is logged and counted
+/// instead. Use [`blacklist_sessions`] (fail-closed) where the blacklist is the only
+/// revocation, and for **idempotent** revocation endpoints (session revoke / revoke-all,
+/// admin ban) where reporting the failure lets the caller safely retry.
+pub async fn blacklist_sessions_best_effort(
+    token_store: Arc<dyn TokenStore>,
+    session_ids: &[SessionId],
+    ttl: Duration,
+) {
+    if let Err(error) = blacklist_sessions(token_store, session_ids, ttl).await {
+        metrics::counter!("korgan_session_blacklist_write_failures_total").increment(1);
+        tracing::error!(
+            %error,
+            sessions = session_ids.len(),
+            "session blacklist write failed after the database revocation committed; \
+             sessions stay revoked via the database check"
+        );
+    }
+}
+
 /// Syncs revoked session IDs to the distributed [`TokenStore`] blacklist inside a
 /// [`shielded`] task so request cancellation cannot drop the revocation write.
 ///

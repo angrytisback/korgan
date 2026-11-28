@@ -41,6 +41,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal such as linking onto an MFA-protected account) are written to the audit log.
 - Docker builds use `cargo build --locked`; base images are pinned by digest.
 - Access-token expiry arithmetic saturates instead of overflowing.
+- Passkey assertions that did not perform user verification are rejected even if the
+  library policy were relaxed.
+- `enable_mfa` never replaces an already-verified factor: the upsert is conditional in SQL,
+  closing a race between two concurrent enrolments.
+- The passwordless "disable MFA with a TOTP code" path is single-use (replay guard shared
+  with MFA login) and fails closed without a token store.
+- **Breaking (production config):** `auth.ws_gateway_secret` (>= 16 chars) is now required
+  when `server.environment = production`; startup fails without it.
+- Credential-changing flows (password change/reset, MFA enable/disable, OAuth pre-account
+  takeover defence, scheduled deletion, refresh-token reuse) no longer report an error
+  when only the Redis blacklist write fails after the database revocation committed
+  (the session table remains authoritative); the failure is logged and counted
+  (`korgan_session_blacklist_write_failures_total`). Idempotent revocation endpoints
+  (session revoke / revoke-all, admin ban) stay fail-closed.
+- Mail template overrides can no longer escape `mail.template_dir` through symlinks, and the
+  size limit is enforced on the bytes actually read.
+- Apple JWKS refresh is throttled on the last *attempt*, so a failing endpoint is not hit by
+  every unknown-`kid` request.
+- Transient e-mail provider failures are retried twice with backoff (timeouts are not
+  retried to avoid duplicate security e-mails).
+- New `server.max_concurrent_requests` (default 4096): requests beyond the cap are shed
+  with `503` + `Retry-After`; health/metrics probes are exempt.
+- A session persisted for a login whose access token could not be signed is revoked instead
+  of left active.
+- The access-token "expired" classification uses a shared marker constant instead of
+  searching error text.
 - Ticket verification, admin ban/unban and MFA flows now also have regression tests for
   the wiring bugs fixed above.
 

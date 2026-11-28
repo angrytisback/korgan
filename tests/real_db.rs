@@ -1080,3 +1080,52 @@ async fn rehash_password_is_a_compare_and_set_without_history() -> TestResult {
 
     db.drop_db().await
 }
+
+/// Two enrolments that both passed the use case's "no active factor" check must not let
+/// the later one overwrite an already-verified factor.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn enable_mfa_never_replaces_an_already_verified_factor() -> TestResult {
+    use korgan::domain::entities::UserMfa;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+
+    let mut user = new_user(99)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+
+    let mut first = UserMfa::new(
+        user.id,
+        b"first-secret".to_vec(),
+        [1u8; 12],
+        vec!["h1".to_owned()],
+    );
+    first.verified_at = Some(chrono::Utc::now());
+    users.enable_mfa(&first).await?;
+
+    let mut second = UserMfa::new(
+        user.id,
+        b"attacker-secret".to_vec(),
+        [2u8; 12],
+        vec!["h2".to_owned()],
+    );
+    second.verified_at = Some(chrono::Utc::now());
+    let err = users.enable_mfa(&second).await;
+    assert!(
+        matches!(err, Err(PortError::Conflict { .. })),
+        "replacing a verified factor must be refused, got {err:?}"
+    );
+
+    let stored = users.find_mfa(&user.id).await?.ok_or("mfa missing")?;
+    assert_eq!(stored.totp_secret_ciphertext, b"first-secret".to_vec());
+
+    // After an explicit disable a fresh enrolment is allowed again.
+    users.delete_mfa(&user.id).await?;
+    users.enable_mfa(&second).await?;
+    let stored = users.find_mfa(&user.id).await?.ok_or("mfa missing")?;
+    assert_eq!(stored.totp_secret_ciphertext, b"attacker-secret".to_vec());
+
+    db.drop_db().await
+}

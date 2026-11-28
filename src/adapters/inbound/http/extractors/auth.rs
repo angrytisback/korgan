@@ -98,8 +98,9 @@ async fn authenticate_request(
     let token = extract_token(parts, state.settings.auth.token_delivery_mode)?;
 
     let claims = state.token_signer.verify_access_token(token).map_err(|e| {
-        let msg = e.to_string();
-        if msg.contains("expired") {
+        if e.to_string()
+            .contains(crate::ports::services::ACCESS_TOKEN_EXPIRED_MESSAGE)
+        {
             ApiError::new(ErrorKind::TokenExpired)
         } else {
             ApiError::new(ErrorKind::TokenInvalid)

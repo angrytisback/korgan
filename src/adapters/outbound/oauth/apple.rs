@@ -203,7 +203,9 @@ pub struct AppleOAuthAdapter {
     token_url: String,
     jwks_url: String,
     jwks_cache: Arc<RwLock<Option<CachedJwks>>>,
-    jwks_refresh_lock: Arc<Mutex<()>>,
+    /// Serialises refreshes and remembers when the last fetch *attempt* started (successful
+    /// or not), so a failing JWKS endpoint is not hammered by every unknown-`kid` request.
+    jwks_refresh_lock: Arc<Mutex<Option<Instant>>>,
 }
 
 impl std::fmt::Debug for AppleOAuthAdapter {
@@ -333,7 +335,7 @@ impl AppleOAuthAdapter {
             token_url: token_url_str,
             jwks_url: jwks_url_str,
             jwks_cache: Arc::new(RwLock::new(None)),
-            jwks_refresh_lock: Arc::new(Mutex::new(())),
+            jwks_refresh_lock: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -425,22 +427,24 @@ impl AppleOAuthAdapter {
 
         // Single-flight refresh lock + minimum cooldown to prevent thundering herd
         // and unknown-kid outbound amplification attacks against Apple's JWKS endpoint.
-        let _refresh_guard = self.jwks_refresh_lock.lock().await;
+        let mut last_attempt = self.jwks_refresh_lock.lock().await;
         {
             let cache = self.jwks_cache.read().await;
-            if let Some(cached) = cache.as_ref() {
-                if cached.fetched_at.elapsed() < JWKS_CACHE_TTL
-                    && let Some(key) = cached.keys.iter().find(|k| k.kid == kid)
-                {
-                    return Ok(key.clone());
-                }
-                if cached.fetched_at.elapsed() < JWKS_MIN_REFRESH_COOLDOWN {
-                    return Err(PortError::security(format!(
-                        "Apple JWKS does not contain key id '{kid}' (refresh throttled)"
-                    )));
-                }
+            if let Some(cached) = cache.as_ref()
+                && cached.fetched_at.elapsed() < JWKS_CACHE_TTL
+                && let Some(key) = cached.keys.iter().find(|k| k.kid == kid)
+            {
+                return Ok(key.clone());
             }
         }
+        // Throttle on the last *attempt*, not on the last success: with an empty cache (or a
+        // failing endpoint) every unknown-`kid` request would otherwise trigger an outbound call.
+        if last_attempt.is_some_and(|at| at.elapsed() < JWKS_MIN_REFRESH_COOLDOWN) {
+            return Err(PortError::security(format!(
+                "Apple JWKS does not contain key id '{kid}' (refresh throttled)"
+            )));
+        }
+        *last_attempt = Some(Instant::now());
 
         let keys = self.fetch_jwks().await?;
         keys.into_iter().find(|k| k.kid == kid).ok_or_else(|| {
@@ -735,6 +739,49 @@ mod tests {
         assert!(url.contains("code_challenge=challenge-xyz"));
         assert!(url.contains("code_challenge_method=S256"));
         assert!(url.contains("state=state-abc"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failing_jwks_endpoint_is_not_refetched_inside_the_cooldown()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let adapter = AppleOAuthAdapter::with_endpoints(
+            "client",
+            "team",
+            "key",
+            &generate_test_p256_pem()?,
+            "https://app.example/cb",
+            "https://appleid.example/auth",
+            format!("http://{addr}/token"),
+            format!("http://{addr}/jwks"),
+        )?;
+
+        for _ in 0..3 {
+            assert!(adapter.find_jwk("unknown-kid").await.is_err());
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "a failing JWKS endpoint must be contacted at most once per cooldown window"
+        );
         Ok(())
     }
 }

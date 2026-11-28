@@ -7,7 +7,9 @@ use validator::Validate;
 
 use crate::application::dto::DisableTotpCommand;
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
+use crate::application::use_cases::token_utils::{
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
@@ -136,7 +138,28 @@ impl DisableTotpUseCase {
                     user.id.as_bytes(),
                 )?;
                 let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-                totp_service.verify_code(decrypted.as_bytes(), trimmed, now_secs)?
+                let code_valid =
+                    totp_service.verify_code(decrypted.as_bytes(), trimmed, now_secs)?;
+                if code_valid {
+                    // Single use across every flow: the key is shared with MFA login, so a
+                    // code that was just replayed (or intercepted) cannot also disable MFA.
+                    // Without a token store the replay guard cannot exist: fail closed.
+                    let store = self.token_store.as_ref().ok_or_else(|| {
+                        AppError::internal(
+                            "MFA disable TOTP fallback requires a token store",
+                            "missing replay guard",
+                        )
+                    })?;
+                    store
+                        .set_if_not_exists(
+                            &format!("totp_used:{}:{trimmed}", user.id),
+                            "1",
+                            std::time::Duration::from_secs(120),
+                        )
+                        .await?
+                } else {
+                    false
+                }
             } else {
                 false
             }
@@ -180,7 +203,12 @@ impl DisableTotpUseCase {
         if !revoked_ids.is_empty()
             && let Some(ref token_store) = self.token_store
         {
-            blacklist_sessions(token_store.clone(), &revoked_ids, SESSION_BLACKLIST_TTL).await?;
+            blacklist_sessions_best_effort(
+                token_store.clone(),
+                &revoked_ids,
+                SESSION_BLACKLIST_TTL,
+            )
+            .await;
         }
 
         Ok(())

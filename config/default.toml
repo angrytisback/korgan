@@ -26,6 +26,8 @@ public_base_url = "http://localhost:8080"
 cors_allowed_origins = ["http://localhost:3000"]
 request_body_limit_bytes = 1048576
 request_timeout_secs = 30
+# In-flight request cap; beyond it requests are shed with 503 + Retry-After.
+max_concurrent_requests = 4096
 shutdown_grace_secs = 30
 # Optional dedicated listener for /metrics (ip:port). When set, /metrics is no
 # longer served on the public listener. REQUIRED when environment = "production".

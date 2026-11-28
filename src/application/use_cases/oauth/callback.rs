@@ -12,8 +12,8 @@ use crate::application::dto::{
 };
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    PrimaryFactor, SESSION_BLACKLIST_TTL, blacklist_sessions, encode_mfa_ticket_value,
-    generate_opaque_token,
+    PrimaryFactor, SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, discard_unissued_session,
+    encode_mfa_ticket_value, generate_opaque_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::{
@@ -370,12 +370,12 @@ impl OAuthCallbackUseCase {
             .await?;
 
         // 7. Sync revoked sessions to distributed TokenStore blacklist
-        blacklist_sessions(
+        blacklist_sessions_best_effort(
             self.token_store.clone(),
             &revoked_ids,
             SESSION_BLACKLIST_TTL,
         )
-        .await?;
+        .await;
 
         Ok(existing_user)
     }
@@ -443,7 +443,13 @@ impl OAuthCallbackUseCase {
             amr: session.amr.clone(),
         };
 
-        let access_token = self.token_signer.sign_access_token(&claims)?;
+        let access_token = match self.token_signer.sign_access_token(&claims) {
+            Ok(token) => token,
+            Err(error) => {
+                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                return Err(error.into());
+            }
+        };
 
         Ok(AuthTokensResult {
             access_token,

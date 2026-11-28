@@ -189,6 +189,11 @@ impl WebAuthnService for WebauthnRsAdapter {
                 )
             })?;
 
+        // Defence in depth: the ceremony is started with user verification required, but a
+        // passkey session is treated as a multi-factor login (possession + biometric/PIN), so
+        // never accept an assertion that does not prove it, whatever the library policy says.
+        require_user_verification(auth_result.user_verified())?;
+
         // Locate and update the matched passkey
         let mut matched = None;
         for pk in candidate_passkeys {
@@ -213,9 +218,29 @@ impl WebAuthnService for WebauthnRsAdapter {
     }
 }
 
+/// Rejects an assertion whose authenticator did not perform user verification.
+fn require_user_verification(user_verified: bool) -> Result<(), PortError> {
+    if user_verified {
+        Ok(())
+    } else {
+        Err(PortError::security(
+            "passkey assertion without user verification is not accepted",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assertions_without_user_verification_are_rejected() {
+        assert!(require_user_verification(true).is_ok());
+        assert!(matches!(
+            require_user_verification(false),
+            Err(PortError::Cryptography(_))
+        ));
+    }
 
     #[test]
     fn invalid_origin_returns_error() {

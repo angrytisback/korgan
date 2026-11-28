@@ -173,20 +173,65 @@ impl MailTemplateEngine {
         }
         let filename = format!("{}.{ext}", kind.as_str());
         let localized = dir.join(self.locale.as_str()).join(&filename);
-        if let Some(content) = read_utf8_if_exists(&localized) {
+        if let Some(content) = read_utf8_if_exists(dir, &localized) {
             return Some(content);
         }
         let fallback = dir.join(&filename);
-        read_utf8_if_exists(&fallback)
+        read_utf8_if_exists(dir, &fallback)
     }
 }
 
-fn read_utf8_if_exists(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_TEMPLATE_FILE_BYTES {
+/// Reads an override template, confined to `base_dir`.
+///
+/// * The resolved path must stay inside the canonical `base_dir`, so a symlink planted in
+///   the template directory cannot make the engine read an arbitrary file.
+/// * The size limit is enforced on the bytes actually read from the *opened* handle
+///   (`take(MAX + 1)`), not on a prior `metadata()` call, so a file that grows between
+///   the check and the read cannot exceed it.
+/// * A missing file is silent (overrides are optional); every other refusal or I/O
+///   failure is logged so a misconfigured directory is noticed rather than ignored.
+fn read_utf8_if_exists(base_dir: &Path, path: &Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let resolved = match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "mail template could not be resolved");
+            return None;
+        }
+    };
+    let Ok(base) = std::fs::canonicalize(base_dir) else {
+        tracing::warn!(dir = %base_dir.display(), "mail.template_dir could not be resolved");
+        return None;
+    };
+    if !resolved.starts_with(&base) {
+        tracing::warn!(
+            path = %path.display(),
+            "ignoring mail template that resolves outside mail.template_dir (symlink escape)"
+        );
         return None;
     }
-    std::fs::read_to_string(path).ok()
+
+    let file = std::fs::File::open(&resolved).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_TEMPLATE_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_TEMPLATE_FILE_BYTES {
+        tracing::warn!(path = %path.display(), "ignoring oversized mail template");
+        return None;
+    }
+    match String::from_utf8(buf) {
+        Ok(content) => Some(content),
+        Err(_) => {
+            tracing::warn!(path = %path.display(), "ignoring mail template that is not valid UTF-8");
+            None
+        }
+    }
 }
 
 /// Performs single-pass `{{placeholder}}` interpolation so replacement values
@@ -372,6 +417,52 @@ mod tests {
         assert_eq!(rendered.text, "Merhaba BrandX: https://brandx/v");
 
         let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn template_symlink_escaping_the_directory_is_ignored() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = std::env::temp_dir().join(format!("korgan-tpl-sym-{}", uuid::Uuid::now_v7()));
+        let dir = root.join("templates");
+        let outside = root.join("secret.txt");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&outside, "TOP-SECRET {{action_url}}")?;
+        std::os::unix::fs::symlink(&outside, dir.join("verification_email.txt"))?;
+        // A legitimate sibling override must keep working.
+        std::fs::write(
+            dir.join("verification_email.subject.txt"),
+            "Subject {{app_name}}",
+        )?;
+
+        let engine = MailTemplateEngine::new("BrandX", None, "en", Some(dir));
+        let rendered = engine.render(MailTemplateKind::Verification, "https://x/v", 1);
+        assert!(
+            !rendered.text.contains("TOP-SECRET"),
+            "a symlink escaping template_dir must not be followed"
+        );
+        assert_eq!(rendered.subject, "Subject BrandX");
+
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_template_override_is_ignored() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("korgan-tpl-big-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir)?;
+        let big = "A".repeat(usize::try_from(MAX_TEMPLATE_FILE_BYTES)? + 1);
+        std::fs::write(dir.join("verification_email.txt"), &big)?;
+
+        let engine = MailTemplateEngine::new("BrandX", None, "en", Some(dir.clone()));
+        let rendered = engine.render(MailTemplateKind::Verification, "https://x/v", 1);
+        assert!(
+            !rendered.text.starts_with("AAAA"),
+            "an override above the size limit must fall back to the built-in template"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

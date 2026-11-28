@@ -15,7 +15,7 @@ use webauthn_rs::prelude::{
 use crate::application::dto::auth::AuthTokensResult;
 use crate::application::dto::passkeys::PasskeyLoginFinishCommand;
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::generate_opaque_token;
+use crate::application::use_cases::token_utils::{discard_unissued_session, generate_opaque_token};
 use crate::application::workers::EventBus;
 use crate::domain::entities::{AuditEventStatus, AuditLog, Passkey, Session, audit_events};
 use crate::domain::errors::DomainError;
@@ -324,7 +324,13 @@ impl FinishPasskeyLoginUseCase {
             amr: session.amr.clone(),
         };
 
-        let access_token = self.token_signer.sign_access_token(&claims)?;
+        let access_token = match self.token_signer.sign_access_token(&claims) {
+            Ok(token) => token,
+            Err(error) => {
+                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                return Err(error.into());
+            }
+        };
 
         Ok(AuthTokensResult {
             access_token,

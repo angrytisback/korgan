@@ -11,7 +11,7 @@ use validator::Validate;
 use crate::application::dto::{AuthTokensResult, LoginCommand, LoginOutcome, MfaChallengeResult};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    PrimaryFactor, encode_mfa_ticket_value, generate_opaque_token,
+    PrimaryFactor, discard_unissued_session, encode_mfa_ticket_value, generate_opaque_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -491,7 +491,13 @@ impl LoginUseCase {
             amr: session.amr.clone(),
         };
 
-        let access_token = self.token_signer.sign_access_token(&claims)?;
+        let access_token = match self.token_signer.sign_access_token(&claims) {
+            Ok(token) => token,
+            Err(error) => {
+                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                return Err(error.into());
+            }
+        };
 
         Ok(LoginOutcome::Authenticated(AuthTokensResult {
             access_token,

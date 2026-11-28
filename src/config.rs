@@ -259,6 +259,11 @@ impl WorkerSettings {
     }
 }
 
+/// Default in-flight request cap (generous: shedding is a last-resort safety net).
+const fn default_max_concurrent_requests() -> usize {
+    4096
+}
+
 /// HTTP server settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -279,6 +284,10 @@ pub struct ServerSettings {
     pub request_body_limit_bytes: usize,
     /// Per-request timeout.
     pub request_timeout_secs: u64,
+    /// Maximum number of requests processed concurrently; beyond it requests are shed
+    /// with `503` + `Retry-After` (health and metrics probes are exempt).
+    #[serde(default = "default_max_concurrent_requests")]
+    pub max_concurrent_requests: usize,
     /// Time allowed for in-flight requests during graceful shutdown.
     pub shutdown_grace_secs: u64,
     /// Optional `ip:port` of a dedicated listener for `/metrics`. When set,
@@ -525,9 +534,8 @@ pub struct AuthSettings {
     /// Shared secret authenticating internal realtime gateways calling `/api/v1/auth/ws-ticket/verify`
     /// (sent as the `X-Gateway-Secret` header, compared in constant time).
     ///
-    /// When unset the endpoint is unauthenticated (tickets remain single-use, 256-bit and
-    /// 15 s lived); `production` start-up logs a warning. Set it whenever the endpoint is
-    /// reachable from outside the gateway network.
+    /// Required (>= 16 characters) in `production`; optional elsewhere, where an unset value
+    /// leaves the endpoint unauthenticated (tickets remain single-use, 256-bit and 15 s lived).
     #[serde(default)]
     pub ws_gateway_secret: Option<SecretString>,
 }
@@ -834,6 +842,9 @@ impl Settings {
         if server.request_body_limit_bytes == 0 {
             problems.push("server.request_body_limit_bytes must be greater than zero".to_owned());
         }
+        if server.max_concurrent_requests == 0 {
+            problems.push("server.max_concurrent_requests must be greater than zero".to_owned());
+        }
         if server.request_timeout_secs == 0 {
             problems.push("server.request_timeout_secs must be greater than zero".to_owned());
         }
@@ -1035,12 +1046,19 @@ impl Settings {
         if auth.account_deletion_grace_days == 0 {
             problems.push("auth.account_deletion_grace_days must be at least 1".to_owned());
         }
-        if let Some(ref secret) = auth.ws_gateway_secret
-            && secret.expose_secret().trim().len() < 16
-        {
-            problems.push(
-                "auth.ws_gateway_secret must be at least 16 characters when configured".to_owned(),
-            );
+        match auth.ws_gateway_secret {
+            Some(ref secret) if secret.expose_secret().trim().len() < 16 => {
+                problems.push(
+                    "auth.ws_gateway_secret must be at least 16 characters when configured"
+                        .to_owned(),
+                );
+            }
+            None if self.is_production() => problems.push(
+                "auth.ws_gateway_secret is required in production: /auth/ws-ticket/verify is an \
+                 internal endpoint and must authenticate the realtime gateway"
+                    .to_owned(),
+            ),
+            _ => {}
         }
     }
 
@@ -1610,6 +1628,10 @@ mod tests {
                 "127.0.0.1:9100".to_owned(),
             ),
             (
+                "KORGAN__AUTH__WS_GATEWAY_SECRET".to_owned(),
+                "production-gateway-secret-0123".to_owned(),
+            ),
+            (
                 "KORGAN__SERVER__ENVIRONMENT".to_owned(),
                 "production".to_owned(),
             ),
@@ -1833,6 +1855,41 @@ mod tests {
         );
         let problems = problems_of(Settings::load_from_env(env));
         assert!(problems.iter().any(|p| p.contains("public_base_url")));
+    }
+
+    #[test]
+    fn zero_concurrency_cap_is_rejected_and_default_is_generous() -> TestResult {
+        let mut env = base_env();
+        env.insert(
+            "KORGAN__SERVER__MAX_CONCURRENT_REQUESTS".to_owned(),
+            "0".to_owned(),
+        );
+        let problems = problems_of(Settings::load_from_env(env));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("max_concurrent_requests"))
+        );
+
+        let settings = Settings::load_from_env(base_env())?;
+        assert_eq!(settings.server.max_concurrent_requests, 4096);
+        Ok(())
+    }
+
+    #[test]
+    fn production_requires_a_ws_gateway_secret() {
+        let mut env = production_env();
+        env.remove("KORGAN__AUTH__WS_GATEWAY_SECRET");
+        let problems = problems_of(Settings::load_from_env(env));
+        assert!(problems.iter().any(|p| p.contains("ws_gateway_secret")));
+
+        let mut short = production_env();
+        short.insert(
+            "KORGAN__AUTH__WS_GATEWAY_SECRET".to_owned(),
+            "short".to_owned(),
+        );
+        let problems = problems_of(Settings::load_from_env(short));
+        assert!(problems.iter().any(|p| p.contains("at least 16")));
     }
 
     #[test]

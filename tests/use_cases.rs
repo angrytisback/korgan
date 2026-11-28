@@ -1307,6 +1307,69 @@ async fn test_login_timing_mitigation_and_lockout() -> TestResult {
     Ok(())
 }
 
+/// Token signer that always fails (e.g. a corrupted key at runtime).
+#[derive(Default, Debug)]
+struct FailingTokenSigner;
+
+impl TokenSigner for FailingTokenSigner {
+    fn sign_access_token(&self, _claims: &AccessTokenClaims) -> Result<String, PortError> {
+        Err(PortError::crypto("injected signing failure"))
+    }
+
+    fn verify_access_token(&self, _token: &str) -> Result<AccessTokenClaims, PortError> {
+        Err(PortError::crypto("injected verification failure"))
+    }
+
+    fn public_key_jwks(&self) -> Result<serde_json::Value, PortError> {
+        Ok(serde_json::json!({ "keys": [] }))
+    }
+}
+
+/// If the access token cannot be signed after the session row was written, that session
+/// must not stay active for a client that never received any credentials.
+#[tokio::test]
+async fn test_login_discards_the_session_when_token_signing_fails() -> TestResult {
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let (event_bus, _rx) = EventBus::new(100);
+
+    let pw = RawPassword::new("CorrectPassword123!")?;
+    let hash = hasher.hash_password(&pw).await?;
+    let mut user = User::new(EmailAddress::parse("signfail@example.com")?, None, hash);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let uc = LoginUseCase::new(
+        user_repo,
+        session_repo.clone(),
+        hasher,
+        Arc::new(FailingTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        Arc::new(MockRateLimiter::default()),
+        event_bus,
+        LoginConfig::default(),
+    );
+    let result = uc
+        .execute(LoginCommand {
+            email: "signfail@example.com".to_owned(),
+            password: "CorrectPassword123!".to_owned(),
+            ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            user_agent: None,
+            device_name: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(result.is_err(), "login must fail when signing fails");
+
+    let sessions = session_repo.list_by_user_id(&user.id, 10, 0).await?;
+    assert!(
+        sessions.iter().all(|s| s.is_revoked()),
+        "no active session may remain after a failed token issuance"
+    );
+    Ok(())
+}
+
 /// Completing an MFA challenge that followed a federated (OAuth) first factor records
 /// `oauth` + `mfa` in the session `amr`, never a fabricated `pwd`.
 #[tokio::test]
@@ -4168,6 +4231,160 @@ async fn test_mfa_enable_atomic_synchronization() -> TestResult {
     let post_disable_mfa = user_repo.find_mfa(&user_id).await?;
     assert!(post_disable_mfa.is_none());
 
+    Ok(())
+}
+
+/// A password change commits in the database first. If the Redis blacklist write then
+/// fails, the (non-idempotent) operation must still report success - the old sessions
+/// are revoked in the database, which every authenticated request re-checks.
+#[tokio::test]
+async fn test_password_change_succeeds_when_the_blacklist_write_fails_after_commit() -> TestResult {
+    use korgan::application::use_cases::password::ChangePasswordUseCase;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let faulty_store = Arc::new(FaultyTokenStore {
+        fail_set_token: true,
+        ..Default::default()
+    });
+    let (event_bus, _rx) = EventBus::new(100);
+
+    let old_pw = RawPassword::new("OldPassword123!")?;
+    let old_hash = hasher.hash_password(&old_pw).await?;
+    let mut user = User::new(
+        EmailAddress::parse("blacklist@example.com")?,
+        None,
+        old_hash,
+    );
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let stale_session = Session::new(
+        user.id,
+        "stale-hash".to_owned(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        None,
+        None,
+        chrono::Duration::hours(1),
+    );
+    session_repo.create(&stale_session).await?;
+
+    let uc = ChangePasswordUseCase::new(
+        user_repo.clone(),
+        session_repo.clone(),
+        hasher.clone(),
+        faulty_store.clone(),
+        Arc::new(MockHibpClient::default()),
+        event_bus,
+        5,
+    );
+    uc.execute(ChangePasswordCommand {
+        user_id: user.id,
+        current_session_id: None,
+        current_password: "OldPassword123!".to_owned(),
+        new_password: "BrandNewPassword456!".to_owned(),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    })
+    .await?;
+
+    assert!(
+        faulty_store.set_token_calls.load(Ordering::Relaxed) > 0,
+        "the blacklist write must have been attempted (and failed)"
+    );
+    let revoked = session_repo
+        .find_by_id(&stale_session.id)
+        .await?
+        .ok_or("session missing")?;
+    assert!(
+        revoked.is_revoked(),
+        "the old session must be revoked in the database"
+    );
+    Ok(())
+}
+
+/// The passwordless "disable MFA with a TOTP code" fallback is single use: the same code
+/// (shared replay guard with MFA login) can never disable MFA twice.
+#[tokio::test]
+async fn test_disable_mfa_totp_fallback_rejects_a_replayed_code() -> TestResult {
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let totp_service = Arc::new(MockTotpService);
+    let secret_cipher = Arc::new(MockSecretCipher);
+    let (event_bus, _rx) = EventBus::new(100);
+
+    let mut user = User::new(EmailAddress::parse("passwordless@example.com")?, None, None);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+
+    let enroll = || async {
+        SetupTotpUseCase::new(
+            user_repo.clone(),
+            totp_service.clone(),
+            token_store.clone(),
+            Arc::new(MockSecretCipher),
+            "Korgan".to_owned(),
+            Duration::from_secs(900),
+        )
+        .execute(SetupTotpCommand {
+            user_id: user.id,
+            request_id: RequestId::new(),
+        })
+        .await?;
+        EnableTotpUseCase::new(
+            user_repo.clone(),
+            totp_service.clone(),
+            secret_cipher.clone(),
+            token_store.clone(),
+            event_bus.clone(),
+        )
+        .execute(EnableTotpCommand {
+            user_id: user.id,
+            code: "123456".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await
+    };
+    let disable_uc = DisableTotpUseCase::new(
+        user_repo.clone(),
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        event_bus.clone(),
+    )
+    .with_session_revocation(
+        Arc::new(MockSessionRepository::default()),
+        token_store.clone(),
+    )
+    .with_totp_fallback(totp_service.clone(), secret_cipher.clone());
+    let disable = || {
+        disable_uc.execute(DisableTotpCommand {
+            user_id: user.id,
+            current_password: "123456".to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+    };
+
+    enroll().await?;
+    disable().await?; // first use of the code succeeds
+
+    enroll().await?; // MFA is enabled again
+    match disable().await {
+        Err(AppError::InvalidCredentials) => {}
+        other => return Err(format!("replayed TOTP code must be refused, got {other:?}").into()),
+    }
+    assert!(
+        user_repo
+            .find_by_id(&user.id)
+            .await?
+            .ok_or("user missing")?
+            .mfa_enabled,
+        "MFA must still be enabled after the refused replay"
+    );
     Ok(())
 }
 

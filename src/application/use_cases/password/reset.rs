@@ -7,7 +7,7 @@ use validator::Validate;
 use crate::application::dto::ResetPasswordCommand;
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    SESSION_BLACKLIST_TTL, blacklist_sessions, hash_token,
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, hash_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -173,12 +173,12 @@ impl ResetPasswordUseCase {
             )
             .await?;
 
-        blacklist_sessions(
+        blacklist_sessions_best_effort(
             self.token_store.clone(),
             &revoked_ids,
             SESSION_BLACKLIST_TTL,
         )
-        .await?;
+        .await;
 
         Ok(())
     }

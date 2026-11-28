@@ -13,7 +13,9 @@ use crate::application::dto::{
     UserDataExportResult, UserProfileResult,
 };
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
+use crate::application::use_cases::token_utils::{
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::{AccountStatus, AuditEventStatus, AuditLog, audit_events};
 use crate::ports::cache::TokenStore;
@@ -114,12 +116,12 @@ impl ScheduleDeletionUseCase {
             .await?;
 
         if !revoked_ids.is_empty() {
-            blacklist_sessions(
+            blacklist_sessions_best_effort(
                 self.token_store.clone(),
                 &revoked_ids,
                 SESSION_BLACKLIST_TTL,
             )
-            .await?;
+            .await;
         }
 
         Ok(DeletionScheduledResult {

@@ -1,6 +1,7 @@
 //! Router assembly and the global middleware stack.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -10,6 +11,7 @@ use axum::routing::{delete, get, post};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -21,6 +23,7 @@ use super::error::{ApiError, ErrorKind, problem_details_middleware};
 use super::handlers::{
     admin, auth, fallback, health, jwks, metrics, mfa, oauth, passkeys, password, sessions, users,
 };
+use super::middleware::concurrency::concurrency_limit_middleware;
 use super::middleware::origin::origin_check_middleware;
 use super::middleware::rate_limit::{
     EndpointLimit, endpoint_rate_limit_middleware, rate_limit_middleware,
@@ -74,6 +77,10 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
         ]))
         .layer(from_fn(request_id_middleware))
         .layer(from_fn(security_headers_middleware))
+        .layer(from_fn_with_state(
+            Arc::new(Semaphore::new(settings.server.max_concurrent_requests)),
+            concurrency_limit_middleware,
+        ))
         .layer(cors)
         .layer(from_fn_with_state(state.clone(), origin_check_middleware))
         .layer(from_fn_with_state(state.clone(), rate_limit_middleware))

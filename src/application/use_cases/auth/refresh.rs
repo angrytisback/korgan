@@ -11,7 +11,7 @@ use validator::Validate;
 use crate::application::dto::{AuthTokensResult, RefreshTokenCommand};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    blacklist_sessions, generate_opaque_token, hash_token,
+    blacklist_sessions_best_effort, discard_unissued_session, generate_opaque_token, hash_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -118,12 +118,12 @@ impl RefreshSessionUseCase {
         if !revoked_ids.contains(&session.id) {
             revoked_ids.push(session.id);
         }
-        blacklist_sessions(
+        blacklist_sessions_best_effort(
             self.token_store.clone(),
             &revoked_ids,
             self.refresh_token_ttl,
         )
-        .await?;
+        .await;
 
         metrics::counter!("korgan_token_reuse_events_total").increment(1);
         Err(AppError::TokenReuseDetected)
@@ -251,7 +251,13 @@ impl RefreshSessionUseCase {
             amr,
         };
 
-        let access_token = self.token_signer.sign_access_token(&claims)?;
+        let access_token = match self.token_signer.sign_access_token(&claims) {
+            Ok(token) => token,
+            Err(error) => {
+                discard_unissued_session(self.session_repo.as_ref(), new_session.id).await;
+                return Err(error.into());
+            }
+        };
 
         Ok(AuthTokensResult {
             access_token,

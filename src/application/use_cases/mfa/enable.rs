@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 use crate::application::dto::{EnableTotpCommand, TotpEnabledResult};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    SESSION_BLACKLIST_TTL, blacklist_sessions, generate_backup_codes, open_pending_totp_secret,
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, generate_backup_codes,
+    open_pending_totp_secret,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -192,12 +193,12 @@ impl EnableTotpUseCase {
             .await?;
 
         if !revoked_ids.is_empty() {
-            blacklist_sessions(
+            blacklist_sessions_best_effort(
                 self.token_store.clone(),
                 &revoked_ids,
                 SESSION_BLACKLIST_TTL,
             )
-            .await?;
+            .await;
         }
 
         Ok(TotpEnabledResult {

@@ -602,7 +602,7 @@ impl UserRepository for PostgresUserRepository {
             return Err(PortError::not_found("user"));
         }
 
-        sqlx::query(
+        let mfa_result = sqlx::query(
             r#"
             INSERT INTO user_mfa (
                 user_id,
@@ -622,6 +622,10 @@ impl UserRepository for PostgresUserRepository {
                 backup_code_hashes = EXCLUDED.backup_code_hashes,
                 verified_at = EXCLUDED.verified_at,
                 updated_at = EXCLUDED.updated_at
+            -- Never replace an already-verified factor: two concurrent enrolments that both
+            -- passed the use case's "no active factor" check must not let the later one
+            -- silently swap the TOTP secret / backup codes of a protected account.
+            WHERE user_mfa.verified_at IS NULL
             "#,
         )
         .bind(user_uuid)
@@ -634,6 +638,13 @@ impl UserRepository for PostgresUserRepository {
         .execute(&mut *tx)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: upsert user_mfa"))?;
+
+        if mfa_result.rows_affected() == 0 {
+            // Dropping `tx` rolls back the `users.mfa_enabled` update as well.
+            return Err(PortError::conflict(
+                "an active MFA factor already exists; disable it before enrolling a new one",
+            ));
+        }
 
         tx.commit().await.map_err(|e| {
             PortError::database(format!("failed to commit enable_mfa transaction: {e}"))

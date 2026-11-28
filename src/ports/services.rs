@@ -86,6 +86,11 @@ pub trait PasswordHasher: Send + Sync + 'static {
     }
 }
 
+/// Exact message a [`TokenSigner`] returns when an otherwise valid access token has
+/// expired. HTTP adapters compare against this constant instead of searching error text,
+/// so rewording a message can never silently turn "expired" into "invalid".
+pub const ACCESS_TOKEN_EXPIRED_MESSAGE: &str = "access token has expired";
+
 /// Asymmetric Ed25519 (`EdDSA`) JWT signer and verifier port.
 pub trait TokenSigner: Send + Sync + 'static {
     /// Issues and signs a JWT access token using the Ed25519 private key.

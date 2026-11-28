@@ -11,7 +11,8 @@ use validator::Validate;
 use crate::application::dto::{AuthTokensResult, VerifyMfaLoginCommand};
 use crate::application::error::AppError;
 use crate::application::use_cases::token_utils::{
-    PrimaryFactor, decode_mfa_ticket_value, generate_opaque_token, hash_token,
+    PrimaryFactor, decode_mfa_ticket_value, discard_unissued_session, generate_opaque_token,
+    hash_token,
 };
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
@@ -317,7 +318,13 @@ impl VerifyMfaLoginUseCase {
             amr: session.amr.clone(),
         };
 
-        let access_token = self.token_signer.sign_access_token(&claims)?;
+        let access_token = match self.token_signer.sign_access_token(&claims) {
+            Ok(token) => token,
+            Err(error) => {
+                discard_unissued_session(self.session_repo.as_ref(), session.id).await;
+                return Err(error.into());
+            }
+        };
 
         Ok(AuthTokensResult {
             access_token,

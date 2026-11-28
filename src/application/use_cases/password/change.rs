@@ -6,7 +6,9 @@ use validator::Validate;
 
 use crate::application::dto::ChangePasswordCommand;
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
+use crate::application::use_cases::token_utils::{
+    SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
@@ -169,12 +171,12 @@ impl ChangePasswordUseCase {
             )
             .await?;
 
-        blacklist_sessions(
+        blacklist_sessions_best_effort(
             self.token_store.clone(),
             &revoked_ids,
             SESSION_BLACKLIST_TTL,
         )
-        .await?;
+        .await;
 
         Ok(())
     }
