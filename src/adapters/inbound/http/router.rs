@@ -114,7 +114,10 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
         .route("/auth/ws-ticket/verify", post(auth::verify_ws_ticket))
         // OAuth2 Social Login
         .route("/auth/oauth/{provider}/url", get(oauth::generate_url))
-        .route("/auth/oauth/{provider}/callback", get(oauth::callback))
+        .route(
+            "/auth/oauth/{provider}/callback",
+            get(oauth::callback).post(oauth::callback_post),
+        )
         // WebAuthn / Passkeys
         .route(
             "/auth/passkeys/register/start",
@@ -158,8 +161,15 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
             get(sessions::list).delete(sessions::revoke_all),
         )
         .route("/sessions/{id}", delete(sessions::revoke))
-        // User Profile & Devices
-        .route("/users/me", get(users::me).patch(users::update))
+        // User Profile, Lifecycle (KVKK/GDPR) & Devices
+        .route(
+            "/users/me",
+            get(users::me)
+                .patch(users::update)
+                .delete(users::schedule_deletion),
+        )
+        .route("/users/me/deletion/cancel", post(users::cancel_deletion))
+        .route("/users/me/export", get(users::export_data))
         .route("/users/me/passkeys", get(passkeys::list))
         .route("/users/me/passkeys/{id}", delete(passkeys::delete))
         // Admin Backoffice

@@ -1881,6 +1881,7 @@ dependencies = [
  "rand 0.10.3",
  "redis",
  "reqwest",
+ "ring",
  "secrecy",
  "serde",
  "serde_json",

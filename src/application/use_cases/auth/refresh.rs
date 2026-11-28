@@ -195,7 +195,7 @@ impl RefreshSessionUseCase {
             .rotate_atomic(&token_hash, &new_session)
             .await?;
 
-        if rotated.is_none() {
+        let Some(rotated_session) = rotated else {
             // Check if account status change or lockout caused rotate_atomic to reject session rotation
             let fresh_user = self.user_repo.find_by_id(&user_id).await?;
             if let Some(u) = fresh_user
@@ -220,7 +220,7 @@ impl RefreshSessionUseCase {
                 }
             }
             return Err(AppError::TokenInvalid);
-        }
+        };
 
         // Issue fresh access token
         let access_ttl_secs = i64::try_from(self.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
@@ -228,10 +228,13 @@ impl RefreshSessionUseCase {
         let exp = iat + access_ttl_secs;
         let jti = uuid::Uuid::now_v7().to_string();
 
-        let amr = if !new_session.amr.is_empty() {
+        // Preserve persisted AMR from the rotated session row (or in-memory session).
+        // Never synthesize "mfa" from user.mfa_enabled on refresh: a session created
+        // before MFA was enabled must never be escalated to MFA-verified on refresh.
+        let amr = if !rotated_session.amr.is_empty() {
+            rotated_session.amr
+        } else if !new_session.amr.is_empty() {
             new_session.amr.clone()
-        } else if user.mfa_enabled {
-            smallvec![Cow::Borrowed("pwd"), Cow::Borrowed("mfa")]
         } else {
             smallvec![Cow::Borrowed("pwd")]
         };

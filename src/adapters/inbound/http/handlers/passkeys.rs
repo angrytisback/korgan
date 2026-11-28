@@ -13,7 +13,7 @@ use webauthn_rs::prelude::{
     RequestChallengeResponse,
 };
 
-use super::auth::{AuthTokensResponse, attach_auth_cookies};
+use super::auth::{AuthTokensResponse, deliver_auth_tokens};
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
 use crate::adapters::inbound::http::extractors::{AuthUser, ClientMetadata, StepUpUser};
 use crate::adapters::inbound::http::state::AppState;
@@ -237,13 +237,8 @@ pub async fn login_finish(
     };
 
     let tokens = state.finish_passkey_login_use_case.execute(cmd).await?;
-
-    let mut updated_jar = jar;
-    if metadata.client_type.is_web() {
-        updated_jar = attach_auth_cookies(updated_jar, &tokens, &state);
-    }
-
-    Ok((updated_jar, Json(tokens.into())))
+    let (updated_jar, response) = deliver_auth_tokens(jar, tokens, metadata.client_type, &state);
+    Ok((updated_jar, Json(response)))
 }
 
 /// Lists all passkey credentials registered for the authenticated user.

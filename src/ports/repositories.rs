@@ -197,6 +197,94 @@ pub trait UserRepository: Send + Sync + 'static {
         Ok(0)
     }
 
+    /// Atomically schedules an `Active` account for deletion after a grace period.
+    ///
+    /// Returns `Ok(true)` if the account transitioned from `Active` to
+    /// `PendingDeletion`, or `Ok(false)` if missing or not `Active`.
+    async fn schedule_deletion(
+        &self,
+        user_id: &UserId,
+        scheduled_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PortError> {
+        match self.find_by_id(user_id).await? {
+            Some(mut user) if user.status == AccountStatus::Active => {
+                user.status = AccountStatus::PendingDeletion;
+                user.deletion_scheduled_at = Some(scheduled_at);
+                user.updated_at = now;
+                self.update(&user).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Atomically cancels a pending account deletion during the grace period.
+    ///
+    /// Returns `Ok(true)` if the account was `PendingDeletion` with
+    /// `deletion_scheduled_at > now` and transitioned back to `Active`.
+    async fn cancel_deletion(
+        &self,
+        user_id: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PortError> {
+        match self.find_by_id(user_id).await? {
+            Some(mut user)
+                if user.status == AccountStatus::PendingDeletion
+                    && user.deletion_scheduled_at.is_some_and(|at| at > now) =>
+            {
+                user.cancel_deletion(now);
+                self.update(&user).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Lists up to `limit` user IDs whose `status = 'pending_deletion'` and
+    /// `deletion_scheduled_at <= now`.
+    async fn find_due_for_deletion(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<UserId>, PortError> {
+        let _ = (now, limit);
+        Ok(Vec::new())
+    }
+
+    /// Permanently anonymizes PII and purges authentication factors for a user
+    /// whose deletion grace period has elapsed (`status = 'pending_deletion'`
+    /// and `deletion_scheduled_at <= now`), preserving immutable audit log
+    /// referential integrity.
+    async fn anonymize_and_purge_user(
+        &self,
+        user_id: &UserId,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PortError> {
+        match self.find_by_id(user_id).await? {
+            Some(mut user)
+                if user.status == AccountStatus::PendingDeletion
+                    && user.deletion_scheduled_at.is_some_and(|at| at <= now) =>
+            {
+                let anon_email =
+                    EmailAddress::parse(format!("deleted-{}@anonymized.invalid", user.id))
+                        .map_err(|e| {
+                            PortError::database(format!("failed to build anonymized email: {e}"))
+                        })?;
+                user.email = anon_email;
+                user.username = None;
+                user.password_hash = None;
+                user.mfa_enabled = false;
+                user.status = AccountStatus::Deactivated;
+                user.deletion_scheduled_at = None;
+                user.updated_at = now;
+                self.update(&user).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Checks whether an administrative user (`admin` or `superadmin`) already exists.
     async fn has_admin_user(&self) -> Result<bool, PortError> {
         Ok(false)

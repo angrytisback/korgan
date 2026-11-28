@@ -34,7 +34,11 @@ use super::handlers::password::{
     self, ChangePasswordRequest, ForgotPasswordRequest, ResetPasswordRequest,
 };
 use super::handlers::sessions::{self, ListSessionsParams, SessionResponse};
-use super::handlers::users::{self, UpdateProfileRequest, UserProfileResponse};
+use super::handlers::users::{
+    self, DeletionScheduledResponse, ExportedAuditLogResponse, ExportedOAuthAccountResponse,
+    ExportedPasskeyResponse, ExportedSessionResponse, UpdateProfileRequest, UserDataExportResponse,
+    UserProfileResponse,
+};
 use super::state::AppState;
 
 /// Injects Bearer authentication security definition into the `OpenAPI` document.
@@ -81,6 +85,7 @@ impl Modify for SecurityAddon {
         auth::verify_ws_ticket,
         oauth::generate_url,
         oauth::callback,
+        oauth::callback_post,
         password::forgot,
         password::reset,
         password::change,
@@ -92,6 +97,9 @@ impl Modify for SecurityAddon {
         sessions::revoke_all,
         users::me,
         users::update,
+        users::schedule_deletion,
+        users::cancel_deletion,
+        users::export_data,
         admin::list_users,
         admin::ban_user,
         admin::unban_user,
@@ -133,6 +141,12 @@ impl Modify for SecurityAddon {
         SessionResponse,
         UserProfileResponse,
         UpdateProfileRequest,
+        DeletionScheduledResponse,
+        ExportedSessionResponse,
+        ExportedPasskeyResponse,
+        ExportedOAuthAccountResponse,
+        ExportedAuditLogResponse,
+        UserDataExportResponse,
         AdminUserItemResponse,
         PaginatedUsersResponse,
         BanUserRequest,

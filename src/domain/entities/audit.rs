@@ -110,8 +110,12 @@ pub mod audit_events {
     pub const TOKEN_REUSE_DETECTED: &str = "token_reuse_detected";
     /// Account deletion scheduled.
     pub const ACCOUNT_DELETION_SCHEDULED: &str = "account_deletion_scheduled";
+    /// Account scheduled deletion cancelled during grace period.
+    pub const ACCOUNT_DELETION_CANCELLED: &str = "account_deletion_cancelled";
     /// Account permanently deleted or purged.
     pub const ACCOUNT_DELETED: &str = "account_deleted";
+    /// User exported their personal data (KVKK/GDPR portability).
+    pub const ACCOUNT_DATA_EXPORTED: &str = "account_data_exported";
     /// Passkey successfully registered.
     pub const PASSKEY_REGISTERED: &str = "passkey_registered";
     /// Passkey discoverable authentication success.

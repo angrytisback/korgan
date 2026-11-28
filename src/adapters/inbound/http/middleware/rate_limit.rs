@@ -1,6 +1,6 @@
 //! IP-based sliding-window rate limit middleware.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request, State};
@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use http::{HeaderName, HeaderValue};
 
 use crate::adapters::inbound::http::error::{ApiError, ErrorKind};
+use crate::adapters::inbound::http::extractors::metadata::resolve_client_ip;
 use crate::adapters::inbound::http::state::AppState;
 
 /// Standard rate limit header names.
@@ -28,32 +29,13 @@ fn is_exempt_path(path: &str) -> bool {
     EXEMPT_PATHS.contains(&path)
 }
 
-/// Extracts client IP address from connect info or headers.
-fn extract_client_ip(request: &Request, trust_proxy: bool) -> IpAddr {
-    if trust_proxy {
-        // Check X-Forwarded-For first (rightmost IP)
-        if let Some(forwarded) = request.headers().get("x-forwarded-for")
-            && let Ok(s) = forwarded.to_str()
-            && let Some(ip) = s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
-        {
-            return ip;
-        }
-
-        // Check X-Real-IP
-        if let Some(real_ip) = request.headers().get("x-real-ip")
-            && let Ok(s) = real_ip.to_str()
-            && let Ok(ip) = s.trim().parse::<IpAddr>()
-        {
-            return ip;
-        }
-    }
-
-    // Check ConnectInfo extension
-    if let Some(ConnectInfo(addr)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
-        return addr.ip();
-    }
-
-    IpAddr::V4(Ipv4Addr::LOCALHOST)
+/// Extracts client IP address from connect info or trusted proxy headers.
+fn extract_client_ip(request: &Request, settings: &crate::config::Settings) -> IpAddr {
+    let peer_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    resolve_client_ip(request.headers(), peer_ip, settings)
 }
 
 /// Axum middleware enforcing sliding-window rate limiting on all incoming HTTP requests.
@@ -66,7 +48,7 @@ pub async fn rate_limit_middleware(
         return next.run(request).await;
     }
 
-    let client_ip = extract_client_ip(&request, state.settings.rate_limit.trust_proxy_headers);
+    let client_ip = extract_client_ip(&request, &state.settings);
     let key = format!("http_rl:{client_ip}");
     let limit = state.settings.rate_limit.global_max_requests;
     enforce(&state, request, next, &key, limit).await
@@ -123,7 +105,7 @@ pub async fn endpoint_rate_limit_middleware(
         return next.run(request).await;
     }
 
-    let client_ip = extract_client_ip(&request, state.settings.rate_limit.trust_proxy_headers);
+    let client_ip = extract_client_ip(&request, &state.settings);
     let key = format!("ep_rl:{}:{client_ip}", endpoint.bucket());
     let limit = endpoint.budget(&state.settings.rate_limit);
     enforce(&state, request, next, &key, limit).await

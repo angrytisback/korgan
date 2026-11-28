@@ -831,6 +831,149 @@ impl UserRepository for PostgresUserRepository {
         Ok(count_u64)
     }
 
+    async fn schedule_deletion(
+        &self,
+        user_id: &UserId,
+        scheduled_at: chrono::DateTime<chrono::Utc>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, PortError> {
+        let mut conn = self.conn().await?;
+        let user_uuid = user_id.to_uuid();
+
+        let res = sqlx::query(
+            r#"
+            UPDATE users
+            SET status = 'pending_deletion',
+                deletion_scheduled_at = $2,
+                updated_at = $3
+            WHERE id = $1
+              AND status = 'active'
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(scheduled_at)
+        .bind(now)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "schedule_deletion"))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn cancel_deletion(
+        &self,
+        user_id: &UserId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, PortError> {
+        let mut conn = self.conn().await?;
+        let user_uuid = user_id.to_uuid();
+
+        let res = sqlx::query(
+            r#"
+            UPDATE users
+            SET status = 'active',
+                deletion_scheduled_at = NULL,
+                updated_at = $2
+            WHERE id = $1
+              AND status = 'pending_deletion'
+              AND deletion_scheduled_at IS NOT NULL
+              AND deletion_scheduled_at > $2
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(now)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "cancel_deletion"))?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn find_due_for_deletion(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        limit: u32,
+    ) -> Result<Vec<UserId>, PortError> {
+        let mut conn = self.conn().await?;
+        let limit_i64 = i64::from(limit);
+
+        let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT id
+            FROM users
+            WHERE status = 'pending_deletion'
+              AND deletion_scheduled_at IS NOT NULL
+              AND deletion_scheduled_at <= $1
+            ORDER BY deletion_scheduled_at ASC
+            LIMIT $2
+            "#,
+        )
+        .bind(now)
+        .bind(limit_i64)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "find_due_for_deletion"))?;
+
+        ids.into_iter()
+            .map(|id| UserId::from_uuid(id).map_err(PortError::database))
+            .collect()
+    }
+
+    async fn anonymize_and_purge_user(
+        &self,
+        user_id: &UserId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, PortError> {
+        let mut conn = self.conn().await?;
+        let user_uuid = user_id.to_uuid();
+        let anon_email = format!("deleted-{user_uuid}@anonymized.invalid");
+
+        // Atomically verify due status, anonymize PII on `users`, and purge
+        // credential/link tables while preserving immutable `audit_logs`.
+        let res = sqlx::query(
+            r#"
+            WITH target AS (
+                UPDATE users
+                SET email = $2,
+                    username = NULL,
+                    password_hash = NULL,
+                    mfa_enabled = FALSE,
+                    failed_login_attempts = 0,
+                    locked_until = NULL,
+                    status = 'deactivated',
+                    deletion_scheduled_at = NULL,
+                    updated_at = $3
+                WHERE id = $1
+                  AND status = 'pending_deletion'
+                  AND deletion_scheduled_at IS NOT NULL
+                  AND deletion_scheduled_at <= $3
+                RETURNING id
+            ),
+            del_mfa AS (
+                DELETE FROM user_mfa WHERE user_id IN (SELECT id FROM target)
+            ),
+            del_passkeys AS (
+                DELETE FROM passkeys WHERE user_id IN (SELECT id FROM target)
+            ),
+            del_oauth AS (
+                DELETE FROM oauth_accounts WHERE user_id IN (SELECT id FROM target)
+            ),
+            del_pw_history AS (
+                DELETE FROM password_history WHERE user_id IN (SELECT id FROM target)
+            )
+            SELECT id FROM target
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(anon_email)
+        .bind(now)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "anonymize_and_purge_user"))?;
+
+        Ok(res.is_some())
+    }
+
     async fn has_admin_user(&self) -> Result<bool, PortError> {
         let mut conn = self.conn().await?;
         let exists: bool = sqlx::query_scalar(

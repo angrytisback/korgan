@@ -17,6 +17,8 @@ pub enum OAuthProvider {
     Google,
     /// GitHub OAuth Apps.
     GitHub,
+    /// Sign in with Apple (`OpenID` Connect + ES256 client secret).
+    Apple,
 }
 
 impl OAuthProvider {
@@ -27,6 +29,7 @@ impl OAuthProvider {
         match self {
             Self::Google => "google",
             Self::GitHub => "github",
+            Self::Apple => "apple",
         }
     }
 
@@ -41,6 +44,8 @@ impl OAuthProvider {
             Ok(Self::Google)
         } else if s.eq_ignore_ascii_case("github") {
             Ok(Self::GitHub)
+        } else if s.eq_ignore_ascii_case("apple") {
+            Ok(Self::Apple)
         } else {
             Err(DomainError::InvalidOAuthProvider {
                 provider: s.to_owned(),

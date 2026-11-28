@@ -1197,18 +1197,16 @@ async fn test_oauth_new_user_signup_and_cookie_issuance() -> TestResult {
     );
     assert!(cookies.iter().any(|c| c.contains("refresh_token=")));
 
-    // Verify tokens in JSON body
+    // Verify tokens are NEVER leaked in JSON body for web clients (G-01)
     let tokens: serde_json::Value = json_body(res).await?;
     assert_eq!(tokens["token_type"], "Bearer");
     assert!(
-        tokens["access_token"]
-            .as_str()
-            .is_some_and(|t| !t.is_empty())
+        tokens.get("access_token").is_none(),
+        "web client JSON body must not leak access_token"
     );
     assert!(
-        tokens["refresh_token"]
-            .as_str()
-            .is_some_and(|t| !t.is_empty())
+        tokens.get("refresh_token").is_none(),
+        "web client JSON body must not leak refresh_token"
     );
 
     // 4. Verify user record in repository

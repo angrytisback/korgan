@@ -31,6 +31,13 @@ shutdown_grace_secs = 30
 # longer served on the public listener. REQUIRED when environment = "production".
 # Example: "127.0.0.1:9100"
 # metrics_addr = "127.0.0.1:9100"
+# Optional trusted reverse-proxy header for client IP extraction (e.g.
+# "CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"). Leave unset when exposed
+# directly to the internet so client-supplied headers are ignored.
+# trusted_proxy_header = "CF-Connecting-IP"
+# Optional CIDR allow-list of reverse proxies permitted to supply the trusted
+# proxy header (e.g. ["10.0.0.0/8", "172.16.0.0/12", "127.0.0.1/32"]).
+trusted_proxy_cidrs = []
 
 [telemetry]
 # "pretty" (local development) | "json" (production / log shippers)
@@ -67,6 +74,10 @@ argon2_max_concurrency = 16
 # Identifier published as `kid` in the JWKS document and JWT header.
 ed25519_key_id = "korgan-key-1"
 # ed25519_private_key_pem = <required, secret, PKCS#8 PEM; "\n" escapes allowed>
+# Retired Ed25519 public verifying keys for zero-downtime JWKS key rotation.
+# Env format: JSON array [{"kid":"korgan-key-0","public_key_pem":"..."}] or
+# comma-separated kid=pem_or_base64 pairs.
+previous_ed25519_public_keys = []
 # aes_master_key = <required, secret, standard Base64 of exactly 32 bytes>
 
 [auth]
@@ -85,10 +96,18 @@ password_history_depth = 5
 account_deletion_grace_days = 30
 
 [mail]
-# "console" | "smtp" | "resend" | "ses"
+# "console" | "smtp" | "resend" ("ses" is not yet implemented and will fail closed)
 provider = "console"
 from_address = "no-reply@korgan.local"
 from_name = "Korgan"
+# Application brand name used in e-mail templates and TOTP issuer.
+app_name = "Korgan"
+# Optional support contact e-mail displayed in transactional e-mails.
+# support_email = "support@example.com"
+# Default e-mail template locale: "en" | "tr"
+default_locale = "en"
+# Optional filesystem directory containing custom e-mail template overrides.
+# template_dir = "/etc/korgan/templates"
 
 [mail.smtp]
 host = "localhost"
@@ -153,7 +172,18 @@ redirect_uri = "http://localhost:8080/api/v1/auth/oauth/github/callback"
 # client_id = "..."
 # client_secret = "..."
 
+[oauth.apple]
+enabled = false
+redirect_uri = "http://localhost:8080/api/v1/auth/oauth/apple/callback"
+# client_id = "com.example.web"
+# team_id = "TEAMID1234"
+# key_id = "KEYID12345"
+# private_key_pem = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+
 [webauthn]
 rp_id = "localhost"
 rp_origin = "http://localhost:8080"
+# Optional list of allowed WebAuthn origins (overrides rp_origin when non-empty).
+# All origins must belong to rp_id or one of its subdomains.
+allowed_origins = []
 

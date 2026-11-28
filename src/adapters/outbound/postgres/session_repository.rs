@@ -54,6 +54,7 @@ impl SessionRepository for PostgresSessionRepository {
         let family_id = session.token_family_id.to_uuid();
         let ip_network = IpNetwork::from(session.ip_address);
         let now = session.created_at;
+        let amr: Vec<String> = session.amr.iter().map(|m| m.as_ref().to_owned()).collect();
 
         let result = sqlx::query(
             r#"
@@ -70,7 +71,8 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             )
             SELECT
                 $1,
@@ -85,7 +87,8 @@ impl SessionRepository for PostgresSessionRepository {
                 $9,
                 $10,
                 $11,
-                $12
+                $12,
+                $14
             FROM users
             WHERE users.id = $13
               AND users.status = 'active'
@@ -105,6 +108,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(session.revoke_reason.as_deref())
         .bind(now)
         .bind(user_id)
+        .bind(&amr)
         .execute(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "create session"))?;
@@ -124,8 +128,7 @@ impl SessionRepository for PostgresSessionRepository {
         let mut conn = self.conn().await?;
         let session_id = id.to_uuid();
 
-        let row = sqlx::query_as!(
-            SessionRow,
+        let row = sqlx::query_as::<_, SessionRow>(
             r#"
             SELECT
                 id,
@@ -140,12 +143,13 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             FROM sessions
             WHERE id = $1
             "#,
-            session_id
         )
+        .bind(session_id)
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "find_by_id"))?;
@@ -156,8 +160,7 @@ impl SessionRepository for PostgresSessionRepository {
 
     async fn find_by_token_hash(&self, token_hash: &str) -> Result<Option<Session>, PortError> {
         let mut conn = self.conn().await?;
-        let row = sqlx::query_as!(
-            SessionRow,
+        let row = sqlx::query_as::<_, SessionRow>(
             r#"
             SELECT
                 id,
@@ -172,12 +175,13 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             FROM sessions
             WHERE refresh_token_hash = $1
             "#,
-            token_hash
         )
+        .bind(token_hash)
         .fetch_optional(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "find_by_token_hash"))?;
@@ -197,8 +201,7 @@ impl SessionRepository for PostgresSessionRepository {
         let limit_i64 = i64::from(limit);
         let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
 
-        let rows = sqlx::query_as!(
-            SessionRow,
+        let rows = sqlx::query_as::<_, SessionRow>(
             r#"
             SELECT
                 id,
@@ -213,16 +216,17 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             FROM sessions
             WHERE user_id = $1
             ORDER BY last_active_at DESC
             LIMIT $2 OFFSET $3
             "#,
-            user_uuid,
-            limit_i64,
-            offset_i64
         )
+        .bind(user_uuid)
+        .bind(limit_i64)
+        .bind(offset_i64)
         .fetch_all(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "list_by_user_id"))?;
@@ -277,7 +281,8 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             "#
         )
         .bind(token_hash)
@@ -329,7 +334,8 @@ impl SessionRepository for PostgresSessionRepository {
                     sessions.expires_at,
                     sessions.revoked_at,
                     sessions.revoke_reason,
-                    sessions.created_at
+                    sessions.created_at,
+                    sessions.amr
             ),
             inserted AS (
                 INSERT INTO sessions (
@@ -345,7 +351,8 @@ impl SessionRepository for PostgresSessionRepository {
                     expires_at,
                     revoked_at,
                     revoke_reason,
-                    created_at
+                    created_at,
+                    amr
                 )
                 SELECT
                     $3,
@@ -360,7 +367,8 @@ impl SessionRepository for PostgresSessionRepository {
                     $8,
                     NULL::TIMESTAMPTZ,
                     NULL::TEXT,
-                    $9
+                    $9,
+                    updated.amr
                 FROM updated
                 JOIN users ON users.id = updated.user_id
                 WHERE users.status = 'active'
@@ -380,7 +388,8 @@ impl SessionRepository for PostgresSessionRepository {
                 expires_at,
                 revoked_at,
                 revoke_reason,
-                created_at
+                created_at,
+                amr
             FROM updated
             WHERE EXISTS (SELECT 1 FROM inserted)
             "#,

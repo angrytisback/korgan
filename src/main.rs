@@ -96,7 +96,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         settings.workers.gc_interval(),
         settings.workers.gc_batch_size,
         settings.workers.unverified_retention(),
-    );
+    )
+    .with_token_store(state.token_store.clone());
     let gc_handle = tokio::spawn(gc_worker.run(gc_stop_rx));
 
     let gauge_state = state.clone();

@@ -29,4 +29,8 @@ pub use password::{ChangePasswordCommand, ForgotPasswordCommand, ResetPasswordCo
 pub use sessions::{
     ListSessionsQuery, RevokeAllSessionsCommand, RevokeSessionCommand, SessionSummary,
 };
-pub use user::{GetProfileQuery, UpdateProfileCommand, UserProfileResult};
+pub use user::{
+    CancelDeletionCommand, DeletionScheduledResult, ExportUserDataCommand, ExportedAuditLog,
+    ExportedOAuthAccount, ExportedPasskey, ExportedSession, GetProfileQuery,
+    ScheduleDeletionCommand, UpdateProfileCommand, UserDataExportResult, UserProfileResult,
+};

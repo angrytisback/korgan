@@ -26,27 +26,56 @@ impl std::fmt::Debug for WebauthnRsAdapter {
 }
 
 impl WebauthnRsAdapter {
-    /// Constructs a new [`WebauthnRsAdapter`] from relying party configuration.
+    /// Constructs a new [`WebauthnRsAdapter`] from relying party configuration with a single origin.
     ///
     /// # Errors
     ///
     /// Returns a [`PortError`] if the origin cannot be parsed or Relying Party setup fails.
     pub fn new(rp_id: &str, rp_origin: &str) -> Result<Self, PortError> {
-        let origin_url = Url::parse(rp_origin).map_err(|e| {
+        Self::new_with_origins(rp_id, &[rp_origin])
+    }
+
+    /// Constructs a new [`WebauthnRsAdapter`] supporting one or more allowed Relying Party origins.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`PortError`] if `origins` is empty, any origin cannot be parsed,
+    /// or Relying Party setup fails.
+    pub fn new_with_origins(rp_id: &str, origins: &[&str]) -> Result<Self, PortError> {
+        let Some((first_origin, additional_origins)) = origins.split_first() else {
+            return Err(PortError::external_service(
+                "webauthn",
+                "at least one WebAuthn origin must be configured",
+                None,
+            ));
+        };
+
+        let first_url = Url::parse(first_origin).map_err(|e| {
             PortError::external_service(
                 "webauthn",
-                format!("failed to parse rp_origin '{rp_origin}': {e}"),
+                format!("failed to parse rp_origin '{first_origin}': {e}"),
                 None,
             )
         })?;
 
-        let builder = WebauthnBuilder::new(rp_id, &origin_url).map_err(|e| {
+        let mut builder = WebauthnBuilder::new(rp_id, &first_url).map_err(|e| {
             PortError::external_service(
                 "webauthn",
                 format!("failed to initialize WebauthnBuilder: {e}"),
                 None,
             )
         })?;
+
+        for extra_origin in additional_origins {
+            let extra_url = Url::parse(extra_origin).map_err(|e| {
+                PortError::external_service(
+                    "webauthn",
+                    format!("failed to parse allowed WebAuthn origin '{extra_origin}': {e}"),
+                    None,
+                )
+            })?;
+            builder = builder.append_allowed_origin(&extra_url);
+        }
 
         let webauthn = builder.build().map_err(|e| {
             PortError::external_service(

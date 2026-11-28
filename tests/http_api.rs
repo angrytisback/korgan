@@ -1107,14 +1107,28 @@ async fn test_dual_mode_login_and_auth_extractor() -> TestResult {
     );
 
     let body_tokens: serde_json::Value = json_body(res).await?;
-    let access_token = body_tokens["access_token"]
-        .as_str()
-        .ok_or("missing access token")?;
+    // G-01: Web clients MUST NOT receive raw tokens in the JSON body (HttpOnly cookie only)
+    assert!(
+        body_tokens.get("access_token").is_none(),
+        "web login JSON must not expose access_token"
+    );
+    assert!(
+        body_tokens.get("refresh_token").is_none(),
+        "web login JSON must not expose refresh_token"
+    );
     let session_id_str = body_tokens["session_id"]
         .as_str()
         .ok_or("missing session id")?;
+    let access_token = cookies
+        .iter()
+        .find_map(|c| {
+            c.strip_prefix("__Host-access_token=")
+                .and_then(|rest| rest.split(';').next())
+                .map(ToOwned::to_owned)
+        })
+        .ok_or("missing __Host-access_token cookie value")?;
 
-    // 2. MOBILE CLIENT LOGIN: No Set-Cookie headers
+    // 2. MOBILE CLIENT LOGIN: No Set-Cookie headers, raw tokens in JSON body
     let req_mobile = Request::builder()
         .method(Method::POST)
         .uri("/api/v1/auth/login")
@@ -1125,6 +1139,9 @@ async fn test_dual_mode_login_and_auth_extractor() -> TestResult {
     let res_mobile = send_request(&ctx.app, req_mobile).await?;
     assert_eq!(res_mobile.status(), StatusCode::OK);
     assert!(res_mobile.headers().get(SET_COOKIE).is_none());
+    let mobile_tokens: serde_json::Value = json_body(res_mobile).await?;
+    assert!(mobile_tokens["access_token"].as_str().is_some());
+    assert!(mobile_tokens["refresh_token"].as_str().is_some());
 
     // 3. PROTECTED ROUTE via Authorization: Bearer <token>
     let req_auth_header = Request::builder()
@@ -1332,7 +1349,7 @@ async fn test_refresh_ambiguous_token_injection_rejected() -> TestResult {
         .method(Method::POST)
         .uri("/api/v1/auth/login")
         .header(CONTENT_TYPE, "application/json")
-        .header("X-Client-Type", "web")
+        .header("X-Client-Type", "mobile")
         .body(Body::from(serde_json::to_vec(&login_payload)?))?;
 
     let res_login = send_request(&ctx.app, req_login).await?;
@@ -1495,7 +1512,7 @@ async fn test_r3_exhaustive_channel_separation_matrix() -> TestResult {
         .method(Method::POST)
         .uri("/api/v1/auth/login")
         .header(CONTENT_TYPE, "application/json")
-        .header("X-Client-Type", "web")
+        .header("X-Client-Type", "mobile")
         .body(Body::from(serde_json::to_vec(&login_payload)?))?;
 
     let res_login = send_request(&ctx.app, req_login).await?;
@@ -1701,7 +1718,7 @@ async fn test_r3_exhaustive_channel_separation_matrix() -> TestResult {
             .method(Method::POST)
             .uri("/api/v1/auth/login")
             .header(CONTENT_TYPE, "application/json")
-            .header("X-Client-Type", "web")
+            .header("X-Client-Type", "mobile")
             .body(Body::from(serde_json::to_vec(&login_payload_iter)?))?;
 
         let res_login_iter = send_request(&ctx.app, req_login_iter).await?;
@@ -1803,7 +1820,7 @@ async fn test_r3_exhaustive_channel_separation_matrix() -> TestResult {
                     .method(Method::POST)
                     .uri("/api/v1/auth/login")
                     .header(CONTENT_TYPE, "application/json")
-                    .header("X-Client-Type", "web")
+                    .header("X-Client-Type", "mobile")
                     .body(Body::from(serde_json::to_vec(&login_payload_iter)?))?,
             )
             .await?;
@@ -1849,7 +1866,7 @@ async fn test_r3_exhaustive_channel_separation_matrix() -> TestResult {
                     .method(Method::POST)
                     .uri("/api/v1/auth/login")
                     .header(CONTENT_TYPE, "application/json")
-                    .header("X-Client-Type", "web")
+                    .header("X-Client-Type", "mobile")
                     .body(Body::from(serde_json::to_vec(&login_payload_iter)?))?,
             )
             .await?;

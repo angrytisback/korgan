@@ -10,7 +10,7 @@ use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
 use crate::ports::services::MailProvider;
 
-const RESEND_API_URL: &str = "https://api.resend.com/emails";
+const DEFAULT_RESEND_API_URL: &str = "https://api.resend.com";
 
 #[derive(Serialize)]
 struct ResendEmailRequest<'a> {
@@ -25,6 +25,7 @@ struct ResendEmailRequest<'a> {
 #[derive(Clone)]
 pub struct ResendMailProvider {
     client: Client,
+    api_url: String,
     api_key: SecretString,
     from_address: String,
 }
@@ -32,6 +33,7 @@ pub struct ResendMailProvider {
 impl std::fmt::Debug for ResendMailProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ResendMailProvider")
+            .field("api_url", &self.api_url)
             .field("from_address", &self.from_address)
             .field("api_key", &"[REDACTED]")
             .finish()
@@ -39,18 +41,42 @@ impl std::fmt::Debug for ResendMailProvider {
 }
 
 impl ResendMailProvider {
-    /// Creates a new [`ResendMailProvider`].
-    #[must_use]
-    pub fn new(from_address: impl Into<String>, api_key: SecretString) -> Self {
-        let client =
-            crate::adapters::outbound::http_client::create_hardened_client("resend", false)
-                .unwrap_or_default();
+    /// Creates a new [`ResendMailProvider`] targeting the default Resend API endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PortError`] if the hardened HTTP client cannot be constructed.
+    pub fn new(from_address: impl Into<String>, api_key: SecretString) -> Result<Self, PortError> {
+        Self::with_api_url(from_address, DEFAULT_RESEND_API_URL, api_key)
+    }
 
-        Self {
+    /// Creates a new [`ResendMailProvider`] with an explicit Resend API base URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PortError`] if the hardened HTTP client cannot be constructed.
+    pub fn with_api_url(
+        from_address: impl Into<String>,
+        api_base_url: impl Into<String>,
+        api_key: SecretString,
+    ) -> Result<Self, PortError> {
+        let base = api_base_url.into();
+        let trimmed = base.trim_end_matches('/');
+        let api_url = if trimmed.ends_with("/emails") {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed}/emails")
+        };
+        let allow_http = !api_url.starts_with("https://");
+        let client =
+            crate::adapters::outbound::http_client::create_hardened_client("resend", allow_http)?;
+
+        Ok(Self {
             client,
+            api_url,
             api_key,
             from_address: from_address.into(),
-        }
+        })
     }
 }
 
@@ -81,7 +107,7 @@ impl MailProvider for ResendMailProvider {
 
         let response = self
             .client
-            .post(RESEND_API_URL)
+            .post(&self.api_url)
             .headers(headers)
             .json(&request_body)
             .send()
@@ -120,11 +146,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resend_provider_redacts_api_key_in_debug() {
+    fn resend_provider_redacts_api_key_in_debug() -> Result<(), Box<dyn std::error::Error>> {
         let provider =
-            ResendMailProvider::new("no-reply@example.com", SecretString::new("re_12345".into()));
+            ResendMailProvider::new("no-reply@example.com", SecretString::new("re_12345".into()))?;
         let debug = format!("{provider:?}");
         assert!(!debug.contains("re_12345"));
         assert!(debug.contains("[REDACTED]"));
+        Ok(())
     }
 }

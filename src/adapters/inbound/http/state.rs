@@ -26,7 +26,10 @@ use crate::application::use_cases::password::{
 use crate::application::use_cases::sessions::{
     ListSessionsUseCase, RevokeAllSessionsUseCase, RevokeSessionUseCase,
 };
-use crate::application::use_cases::user::{GetProfileUseCase, UpdateProfileUseCase};
+use crate::application::use_cases::user::{
+    CancelDeletionUseCase, ExportUserDataUseCase, GetProfileUseCase, ScheduleDeletionUseCase,
+    UpdateProfileUseCase,
+};
 use crate::application::workers::EventBus;
 use crate::config::Settings;
 use crate::ports::cache::{RateLimiterPort, TokenStore};
@@ -57,7 +60,7 @@ pub struct AppStateInner {
     pub session_repo: Arc<dyn SessionRepository>,
     pub(crate) audit_repo: Arc<dyn AuditLogRepository>,
     pub(crate) passkey_repo: Arc<dyn PasskeyRepository>,
-    pub(crate) token_store: Arc<dyn TokenStore>,
+    pub token_store: Arc<dyn TokenStore>,
     pub(crate) rate_limiter: Arc<dyn RateLimiterPort>,
     pub password_hasher: Arc<dyn PasswordHasher>,
     pub(crate) token_signer: Arc<dyn TokenSigner>,
@@ -87,6 +90,9 @@ pub struct AppStateInner {
     pub(crate) revoke_all_sessions_use_case: RevokeAllSessionsUseCase,
     pub(crate) get_profile_use_case: GetProfileUseCase,
     pub(crate) update_profile_use_case: UpdateProfileUseCase,
+    pub(crate) schedule_deletion_use_case: ScheduleDeletionUseCase,
+    pub(crate) cancel_deletion_use_case: CancelDeletionUseCase,
+    pub(crate) export_user_data_use_case: ExportUserDataUseCase,
     pub(crate) list_users_use_case: ListUsersUseCase,
     pub(crate) ban_user_use_case: BanUserUseCase,
     pub(crate) unban_user_use_case: UnbanUserUseCase,
@@ -189,6 +195,9 @@ struct SessionUserAdminUseCases {
     revoke_all_sessions: RevokeAllSessionsUseCase,
     get_profile: GetProfileUseCase,
     update_profile: UpdateProfileUseCase,
+    schedule_deletion: ScheduleDeletionUseCase,
+    cancel_deletion: CancelDeletionUseCase,
+    export_user_data: ExportUserDataUseCase,
     list_users: ListUsersUseCase,
     ban_user: BanUserUseCase,
     unban_user: UnbanUserUseCase,
@@ -268,18 +277,18 @@ fn build_oauth_and_passkey_use_cases(
     oauth_account_repo: Arc<dyn OAuthAccountRepository>,
     google_oauth: Arc<dyn OAuthProviderPort>,
     github_oauth: Arc<dyn OAuthProviderPort>,
+    apple_oauth: Option<Arc<dyn OAuthProviderPort>>,
     webauthn_service: Arc<dyn WebAuthnService>,
     event_bus: &EventBus,
 ) -> OAuthAndPasskeyUseCases {
     let auth = &ports.settings.auth;
-    let generate_oauth_url = GenerateOAuthUrlUseCase::new(
+    let mut generate_oauth_url = GenerateOAuthUrlUseCase::new(
         google_oauth.clone(),
         github_oauth.clone(),
         ports.token_store.clone(),
         Duration::from_secs(600),
     );
-
-    let oauth_callback = OAuthCallbackUseCase::new(
+    let mut oauth_callback = OAuthCallbackUseCase::new(
         ports.user_repo.clone(),
         oauth_account_repo,
         ports.session_repo.clone(),
@@ -293,6 +302,10 @@ fn build_oauth_and_passkey_use_cases(
         auth.issuer.clone(),
         auth.audience.clone(),
     );
+    if let Some(apple) = apple_oauth {
+        generate_oauth_url = generate_oauth_url.with_apple_provider(apple.clone());
+        oauth_callback = oauth_callback.with_apple_provider(apple);
+    }
 
     let start_passkey_registration = StartPasskeyRegistrationUseCase::new(
         ports.user_repo.clone(),
@@ -384,7 +397,7 @@ fn build_password_and_mfa_use_cases(
         totp_service.clone(),
         ports.token_store.clone(),
         secret_cipher.clone(),
-        "Korgan".to_owned(),
+        ports.settings.mail.app_name.clone(),
         Duration::from_secs(auth.mfa_challenge_ttl_secs),
     );
 
@@ -431,6 +444,7 @@ fn build_password_and_mfa_use_cases(
 
 fn build_session_user_admin_use_cases(
     ports: &SharedPortRefs<'_>,
+    oauth_account_repo: Arc<dyn OAuthAccountRepository>,
     event_bus: EventBus,
 ) -> SessionUserAdminUseCases {
     let list_sessions = ListSessionsUseCase::new(ports.session_repo.clone());
@@ -447,6 +461,22 @@ fn build_session_user_admin_use_cases(
 
     let get_profile = GetProfileUseCase::new(ports.user_repo.clone());
     let update_profile = UpdateProfileUseCase::new(ports.user_repo.clone());
+    let schedule_deletion = ScheduleDeletionUseCase::new(
+        ports.user_repo.clone(),
+        ports.session_repo.clone(),
+        ports.token_store.clone(),
+        event_bus.clone(),
+        ports.settings.auth.account_deletion_grace_days,
+    );
+    let cancel_deletion = CancelDeletionUseCase::new(ports.user_repo.clone(), event_bus.clone());
+    let export_user_data = ExportUserDataUseCase::new(
+        ports.user_repo.clone(),
+        ports.session_repo.clone(),
+        ports.passkey_repo.clone(),
+        oauth_account_repo,
+        ports.audit_repo.clone(),
+        event_bus.clone(),
+    );
     let list_users = ListUsersUseCase::new(ports.user_repo.clone());
     let ban_user = BanUserUseCase::new(
         ports.user_repo.clone(),
@@ -471,6 +501,9 @@ fn build_session_user_admin_use_cases(
         revoke_all_sessions,
         get_profile,
         update_profile,
+        schedule_deletion,
+        cancel_deletion,
+        export_user_data,
         list_users,
         ban_user,
         unban_user,
@@ -501,9 +534,59 @@ impl AppState {
         secret_cipher: Arc<dyn SecretCipher>,
         totp_service: Arc<dyn TotpService>,
         hibp_client: Arc<dyn HibpClient>,
+        mail_provider: Arc<dyn MailProvider>,
+        google_oauth: Arc<dyn OAuthProviderPort>,
+        github_oauth: Arc<dyn OAuthProviderPort>,
+        webauthn_service: Arc<dyn WebAuthnService>,
+        event_bus: EventBus,
+        pg_pool: sqlx::PgPool,
+        redis_pool: deadpool_redis::Pool,
+    ) -> Self {
+        Self::with_all_ports(
+            settings,
+            user_repo,
+            session_repo,
+            audit_repo,
+            oauth_account_repo,
+            passkey_repo,
+            token_store,
+            rate_limiter,
+            password_hasher,
+            token_signer,
+            secret_cipher,
+            totp_service,
+            hibp_client,
+            mail_provider,
+            google_oauth,
+            github_oauth,
+            None,
+            webauthn_service,
+            event_bus,
+            pg_pool,
+            redis_pool,
+        )
+    }
+
+    /// Constructs [`AppState`] from all explicit port implementations including optional Apple OAuth.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_all_ports(
+        settings: Arc<Settings>,
+        user_repo: Arc<dyn UserRepository>,
+        session_repo: Arc<dyn SessionRepository>,
+        audit_repo: Arc<dyn AuditLogRepository>,
+        oauth_account_repo: Arc<dyn OAuthAccountRepository>,
+        passkey_repo: Arc<dyn PasskeyRepository>,
+        token_store: Arc<dyn TokenStore>,
+        rate_limiter: Arc<dyn RateLimiterPort>,
+        password_hasher: Arc<dyn PasswordHasher>,
+        token_signer: Arc<dyn TokenSigner>,
+        secret_cipher: Arc<dyn SecretCipher>,
+        totp_service: Arc<dyn TotpService>,
+        hibp_client: Arc<dyn HibpClient>,
         _mail_provider: Arc<dyn MailProvider>,
         google_oauth: Arc<dyn OAuthProviderPort>,
         github_oauth: Arc<dyn OAuthProviderPort>,
+        apple_oauth: Option<Arc<dyn OAuthProviderPort>>,
         webauthn_service: Arc<dyn WebAuthnService>,
         event_bus: EventBus,
         pg_pool: sqlx::PgPool,
@@ -524,9 +607,10 @@ impl AppState {
         let auth = build_auth_use_cases(&ports, &hibp_client, &event_bus);
         let oauth_passkey = build_oauth_and_passkey_use_cases(
             &ports,
-            oauth_account_repo,
+            oauth_account_repo.clone(),
             google_oauth,
             github_oauth,
+            apple_oauth,
             webauthn_service,
             &event_bus,
         );
@@ -537,7 +621,8 @@ impl AppState {
             secret_cipher,
             &event_bus,
         );
-        let session_admin = build_session_user_admin_use_cases(&ports, event_bus);
+        let session_admin =
+            build_session_user_admin_use_cases(&ports, oauth_account_repo, event_bus);
 
         Self {
             inner: Arc::new(AppStateInner {
@@ -574,6 +659,9 @@ impl AppState {
                 revoke_all_sessions_use_case: session_admin.revoke_all_sessions,
                 get_profile_use_case: session_admin.get_profile,
                 update_profile_use_case: session_admin.update_profile,
+                schedule_deletion_use_case: session_admin.schedule_deletion,
+                cancel_deletion_use_case: session_admin.cancel_deletion,
+                export_user_data_use_case: session_admin.export_user_data,
                 list_users_use_case: session_admin.list_users,
                 ban_user_use_case: session_admin.ban_user,
                 unban_user_use_case: session_admin.unban_user,

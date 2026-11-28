@@ -75,8 +75,11 @@ impl FromRequestParts<AppState> for ClientMetadata {
         parts: &mut Parts,
         state: &AppState,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let trust_proxy = state.settings.rate_limit.trust_proxy_headers;
-        let ip = extract_ip(parts, trust_proxy);
+        let peer_ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip());
+        let ip = resolve_client_ip(&parts.headers, peer_ip, &state.settings);
         let user_agent = parts
             .headers
             .get(http::header::USER_AGENT)
@@ -112,28 +115,61 @@ impl FromRequestParts<AppState> for ClientMetadata {
     }
 }
 
-fn extract_ip(parts: &Parts, trust_proxy: bool) -> IpAddr {
-    if trust_proxy {
-        if let Some(forwarded) = parts.headers.get("x-forwarded-for")
-            && let Ok(s) = forwarded.to_str()
-            && let Some(ip) = s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
-        {
-            return ip;
-        }
+/// Resolves the effective client IP address with spoofing protection.
+///
+/// Proxy headers (`KORGAN__SERVER__TRUSTED_PROXY_HEADER`, or legacy
+/// `X-Forwarded-For`/`X-Real-IP` when `rate_limit.trust_proxy_headers = true`)
+/// are ONLY consulted when explicitly configured AND, if
+/// `KORGAN__SERVER__TRUSTED_PROXY_CIDRS` is non-empty, when `peer_ip` matches
+/// one of the configured trusted proxy CIDRs. Otherwise, the direct socket
+/// peer IP is returned unchanged.
+#[must_use]
+pub(crate) fn resolve_client_ip(
+    headers: &http::HeaderMap,
+    peer_ip: Option<IpAddr>,
+    settings: &crate::config::Settings,
+) -> IpAddr {
+    let cidrs = settings.server.parsed_trusted_proxy_cidrs();
+    let peer_trusted = if cidrs.is_empty() {
+        true
+    } else {
+        peer_ip.is_some_and(|ip| cidrs.iter().any(|net| net.contains(ip)))
+    };
 
-        if let Some(real_ip) = parts.headers.get("x-real-ip")
-            && let Ok(s) = real_ip.to_str()
-            && let Ok(ip) = s.trim().parse::<IpAddr>()
-        {
-            return ip;
+    if peer_trusted {
+        if let Some(ref header_name) = settings.server.trusted_proxy_header {
+            let trimmed = header_name.trim();
+            if let Ok(name) = http::HeaderName::from_bytes(trimmed.as_bytes())
+                && let Some(val) = headers.get(&name)
+                && let Ok(s) = val.to_str()
+            {
+                let parsed = if trimmed.eq_ignore_ascii_case("x-forwarded-for") {
+                    s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
+                } else {
+                    s.trim().parse::<IpAddr>().ok()
+                };
+                if let Some(ip) = parsed {
+                    return ip;
+                }
+            }
+        } else if settings.rate_limit.trust_proxy_headers {
+            if let Some(forwarded) = headers.get("x-forwarded-for")
+                && let Ok(s) = forwarded.to_str()
+                && let Some(ip) = s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
+            {
+                return ip;
+            }
+
+            if let Some(real_ip) = headers.get("x-real-ip")
+                && let Ok(s) = real_ip.to_str()
+                && let Ok(ip) = s.trim().parse::<IpAddr>()
+            {
+                return ip;
+            }
         }
     }
 
-    if let Some(ConnectInfo(addr)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
-        return addr.ip();
-    }
-
-    IpAddr::V4(Ipv4Addr::LOCALHOST)
+    peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
 }
 
 #[cfg(test)]

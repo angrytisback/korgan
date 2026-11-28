@@ -16,12 +16,13 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::adapters::inbound::http::error::{ApiError, ErrorKind, FieldError, ProblemDetails};
-use crate::adapters::inbound::http::extractors::{AuthUser, ClientMetadata};
+use crate::adapters::inbound::http::extractors::{AuthUser, ClientMetadata, ClientType};
 use crate::adapters::inbound::http::state::AppState;
 use crate::application::dto::{
     AuthTokensResult, LoginCommand, LoginOutcome, MfaChallengeResult, RefreshTokenCommand,
     RegisterCommand, RevokeSessionCommand, VerifyEmailCommand, VerifyMfaLoginCommand,
 };
+use crate::config::TokenDeliveryMode;
 
 /// Registration request payload.
 #[derive(Clone, Deserialize, ToSchema)]
@@ -96,15 +97,22 @@ impl std::fmt::Debug for LoginRequest {
 }
 
 /// Token bundle issued upon successful authentication.
+///
+/// When cookie delivery is active (Web clients in `dual` mode, or all clients in
+/// `cookie_only` mode), `access_token` and `refresh_token` are omitted from the
+/// JSON response body and delivered exclusively via `__Host-` `HttpOnly` cookies
+/// so browser JavaScript can never read them.
 #[derive(Clone, Serialize, ToSchema)]
 pub struct AuthTokensResponse {
-    /// RFC 9068 `EdDSA` Access Token JWT.
+    /// RFC 9068 `EdDSA` Access Token JWT (omitted in cookie delivery mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "eyJhbGciOiJFZERTQSI...")]
-    pub access_token: String,
+    pub access_token: Option<String>,
 
-    /// High-entropy `Base64URL` opaque refresh token.
+    /// High-entropy `Base64URL` opaque refresh token (omitted in cookie delivery mode).
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "c1a2b3c4d5e6f...")]
-    pub refresh_token: String,
+    pub refresh_token: Option<String>,
 
     /// `OAuth2` token type, always "Bearer".
     #[schema(example = "Bearer")]
@@ -122,8 +130,14 @@ pub struct AuthTokensResponse {
 impl std::fmt::Debug for AuthTokensResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthTokensResponse")
-            .field("access_token", &"[REDACTED]")
-            .field("refresh_token", &"[REDACTED]")
+            .field(
+                "access_token",
+                &self.access_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("token_type", &self.token_type)
             .field("expires_in", &self.expires_in)
             .field("session_id", &self.session_id)
@@ -131,16 +145,25 @@ impl std::fmt::Debug for AuthTokensResponse {
     }
 }
 
-impl From<AuthTokensResult> for AuthTokensResponse {
+impl AuthTokensResponse {
+    /// Builds a JSON response payload, stripping raw tokens when `cookie_mode` is `true`.
     #[inline]
-    fn from(res: AuthTokensResult) -> Self {
+    #[must_use]
+    pub fn from_result(res: AuthTokensResult, cookie_mode: bool) -> Self {
         Self {
-            access_token: res.access_token,
-            refresh_token: res.refresh_token,
+            access_token: (!cookie_mode).then_some(res.access_token),
+            refresh_token: (!cookie_mode).then_some(res.refresh_token),
             token_type: res.token_type,
             expires_in: res.expires_in,
             session_id: res.session_id.to_string(),
         }
+    }
+}
+
+impl From<AuthTokensResult> for AuthTokensResponse {
+    #[inline]
+    fn from(res: AuthTokensResult) -> Self {
+        Self::from_result(res, false)
     }
 }
 
@@ -314,14 +337,9 @@ pub async fn login(
 
     match outcome {
         LoginOutcome::Authenticated(tokens) => {
-            let mut updated_jar = jar;
-            if metadata.client_type.is_web() {
-                updated_jar = attach_auth_cookies(updated_jar, &tokens, &state);
-            }
-            Ok((
-                updated_jar,
-                Json(LoginResponse::Authenticated(tokens.into())),
-            ))
+            let (updated_jar, response) =
+                deliver_auth_tokens(jar, tokens, metadata.client_type, &state);
+            Ok((updated_jar, Json(LoginResponse::Authenticated(response))))
         }
         LoginOutcome::MfaRequired(challenge) => {
             Ok((jar, Json(LoginResponse::MfaRequired(challenge.into()))))
@@ -365,13 +383,8 @@ pub async fn verify_mfa(
     };
 
     let tokens = state.verify_mfa_login_use_case.execute(cmd).await?;
-
-    let mut updated_jar = jar;
-    if metadata.client_type.is_web() {
-        updated_jar = attach_auth_cookies(updated_jar, &tokens, &state);
-    }
-
-    Ok((updated_jar, Json(tokens.into())))
+    let (updated_jar, response) = deliver_auth_tokens(jar, tokens, metadata.client_type, &state);
+    Ok((updated_jar, Json(response)))
 }
 
 /// Rotates an existing refresh token and issues a fresh token pair.
@@ -420,7 +433,8 @@ pub async fn refresh(
     }
 
     // 2. Dual-Mode Strict Channel Separation
-    let raw_token = if metadata.client_type.is_web() {
+    let expect_cookie = uses_cookie_delivery(metadata.client_type, &state);
+    let raw_token = if expect_cookie {
         if token_from_body.is_some() {
             return Err(
                 ApiError::new(ErrorKind::ValidationFailed).with_errors(vec![FieldError {
@@ -457,13 +471,8 @@ pub async fn refresh(
     };
 
     let tokens = state.refresh_session_use_case.execute(cmd).await?;
-
-    let mut updated_jar = jar;
-    if metadata.client_type.is_web() {
-        updated_jar = attach_auth_cookies(updated_jar, &tokens, &state);
-    }
-
-    Ok((updated_jar, Json(tokens.into())))
+    let (updated_jar, response) = deliver_auth_tokens(jar, tokens, metadata.client_type, &state);
+    Ok((updated_jar, Json(response)))
 }
 
 /// Verifies user's e-mail address via token link.
@@ -584,6 +593,38 @@ pub async fn logout(
     };
 
     Ok((updated_jar, StatusCode::NO_CONTENT))
+}
+
+/// Returns `true` when tokens must be delivered via `__Host-` `HttpOnly` cookies
+/// (and stripped from the JSON body) based on client type and server delivery policy.
+#[inline]
+pub(crate) fn uses_cookie_delivery(client_type: ClientType, state: &AppState) -> bool {
+    match state.settings.auth.token_delivery_mode {
+        TokenDeliveryMode::CookieOnly => true,
+        TokenDeliveryMode::HeaderOnly => false,
+        TokenDeliveryMode::Dual => client_type.is_web(),
+    }
+}
+
+/// Delivers authentication tokens strictly according to the active channel:
+/// - Cookie channel (`web` in `dual` mode, or `cookie_only`): sets `__Host-`
+///   `HttpOnly; Secure; SameSite=Strict` cookies and omits raw tokens from JSON.
+/// - Header/JSON channel (`mobile`/`cli` in `dual` mode, or `header_only`):
+///   returns raw tokens in the JSON body without setting auth cookies.
+pub(crate) fn deliver_auth_tokens(
+    jar: CookieJar,
+    tokens: AuthTokensResult,
+    client_type: ClientType,
+    state: &AppState,
+) -> (CookieJar, AuthTokensResponse) {
+    let cookie_mode = uses_cookie_delivery(client_type, state);
+    let updated_jar = if cookie_mode {
+        attach_auth_cookies(jar, &tokens, state)
+    } else {
+        jar
+    };
+    let response = AuthTokensResponse::from_result(tokens, cookie_mode);
+    (updated_jar, response)
 }
 
 /// Helper to attach `HttpOnly; Secure; SameSite=Strict` cookies for web clients.

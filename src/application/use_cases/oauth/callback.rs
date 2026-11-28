@@ -31,6 +31,7 @@ pub struct OAuthCallbackUseCase {
     token_store: Arc<dyn TokenStore>,
     google_provider: Arc<dyn OAuthProviderPort>,
     github_provider: Arc<dyn OAuthProviderPort>,
+    apple_provider: Option<Arc<dyn OAuthProviderPort>>,
     event_bus: EventBus,
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
@@ -73,12 +74,20 @@ impl OAuthCallbackUseCase {
             token_store,
             google_provider,
             github_provider,
+            apple_provider: None,
             event_bus,
             access_token_ttl,
             refresh_token_ttl,
             jwt_issuer: jwt_issuer.into(),
             jwt_audience: jwt_audience.into(),
         }
+    }
+
+    /// Attaches the Apple Sign-In OAuth2 provider adapter.
+    #[must_use]
+    pub fn with_apple_provider(mut self, apple_provider: Arc<dyn OAuthProviderPort>) -> Self {
+        self.apple_provider = Some(apple_provider);
+        self
     }
 
     /// Executes the callback workflow.
@@ -118,7 +127,13 @@ impl OAuthCallbackUseCase {
         cmd: &OAuthCallbackCommand,
     ) -> Result<OAuthProfile, AppError> {
         // 1. Validate anti-CSRF state parameter and browser cookie binding (RFC 6749 Section 10.12)
-        let cookie_matches = cmd.cookie_state.as_deref().is_some_and(|c| c == cmd.state);
+        // Use constant-time comparison to prevent timing side-channels on the state token.
+        let cookie_matches = cmd.cookie_state.as_deref().is_some_and(|c| {
+            bool::from(subtle::ConstantTimeEq::ct_eq(
+                c.as_bytes(),
+                cmd.state.as_bytes(),
+            ))
+        });
 
         let state_key = format!("oauth:state:{}:{}", cmd.provider.as_str(), cmd.state);
         // Anti-replay: the state record (which carries the PKCE code_verifier)
@@ -160,6 +175,12 @@ impl OAuthCallbackUseCase {
                 self.github_provider
                     .exchange_code(&cmd.code, &code_verifier)
                     .await
+            }
+            OAuthProvider::Apple => {
+                let Some(ref apple) = self.apple_provider else {
+                    return Err(AppError::Forbidden);
+                };
+                apple.exchange_code(&cmd.code, &code_verifier).await
             }
         }
         .map_err(|e| match e {

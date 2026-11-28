@@ -7,6 +7,7 @@ use http::request::Parts;
 
 use crate::adapters::inbound::http::error::{ApiError, ErrorKind};
 use crate::adapters::inbound::http::state::AppState;
+use crate::config::TokenDeliveryMode;
 use crate::domain::entities::{AccountStatus, User, UserRole};
 use crate::domain::value_objects::{SessionId, UserId};
 use crate::ports::services::AccessTokenClaims;
@@ -29,76 +30,7 @@ impl FromRequestParts<AppState> for AuthUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = extract_token(parts)?;
-
-        let claims = state.token_signer.verify_access_token(token).map_err(|e| {
-            let msg = e.to_string();
-            if msg.contains("expired") {
-                ApiError::new(ErrorKind::TokenExpired)
-            } else {
-                ApiError::new(ErrorKind::TokenInvalid)
-            }
-        })?;
-
-        let now = Utc::now();
-        if claims.is_expired(now) {
-            return Err(ApiError::new(ErrorKind::TokenExpired));
-        }
-
-        // Validate issuer and audience claims match server configuration exactly
-        if claims.iss.as_ref() != state.settings.auth.issuer {
-            tracing::warn!(
-                claim_iss = %claims.iss,
-                expected_iss = %state.settings.auth.issuer,
-                "rejecting access token with mismatched issuer claim"
-            );
-            return Err(ApiError::new(ErrorKind::TokenInvalid));
-        }
-        if claims.aud.as_ref() != state.settings.auth.audience {
-            tracing::warn!(
-                claim_aud = %claims.aud,
-                expected_aud = %state.settings.auth.audience,
-                "rejecting access token with mismatched audience claim"
-            );
-            return Err(ApiError::new(ErrorKind::TokenInvalid));
-        }
-
-        // Distributed revocation check: fail-closed if blacklisted in Redis or on cache failure
-        let blacklist_key = format!("blacklist:session:{}", claims.sid);
-        match state.token_store.get_token(&blacklist_key).await {
-            Ok(Some(_)) => return Err(ApiError::new(ErrorKind::TokenInvalid)),
-            Ok(None) => {}
-            Err(e) => {
-                tracing::error!(error = %e, "failed to query session blacklist during auth extraction; failing closed");
-                return Err(ApiError::new(ErrorKind::ServiceUnavailable));
-            }
-        }
-
-        // Validate session state in database to ensure session has not been revoked or replaced
-        let session = state
-            .session_repo
-            .find_by_id(&claims.sid)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "failed to query session during auth extraction");
-                ApiError::new(ErrorKind::Internal)
-            })?
-            .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
-
-        if !session.is_valid(now) {
-            return Err(ApiError::new(ErrorKind::TokenInvalid));
-        }
-
-        // Query user to ensure account is active and retrieve assigned role
-        let user = state
-            .user_repo
-            .find_by_id(&claims.sub)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "failed to query user during auth extraction");
-                ApiError::new(ErrorKind::Internal)
-            })?
-            .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
+        let (claims, user) = authenticate_request(parts, state).await?;
 
         match user.status {
             AccountStatus::Active => {}
@@ -127,6 +59,114 @@ impl FromRequestParts<AppState> for AuthUser {
             role,
         })
     }
+}
+
+/// Authenticated user context restricted to accounts in `PendingDeletion` status
+/// (used exclusively for cancelling a scheduled account deletion during the grace period).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingDeletionAuthUser {
+    /// Authenticated user identifier.
+    pub user_id: UserId,
+    /// Associated session identifier.
+    pub session_id: SessionId,
+}
+
+impl FromRequestParts<AppState> for PendingDeletionAuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let (claims, user) = authenticate_request(parts, state).await?;
+        if user.status != AccountStatus::PendingDeletion {
+            return Err(
+                ApiError::new(ErrorKind::Forbidden).with_detail("account is not pending deletion")
+            );
+        }
+        Ok(Self {
+            user_id: claims.sub,
+            session_id: claims.sid,
+        })
+    }
+}
+
+async fn authenticate_request(
+    parts: &Parts,
+    state: &AppState,
+) -> Result<(AccessTokenClaims, User), ApiError> {
+    let token = extract_token(parts, state.settings.auth.token_delivery_mode)?;
+
+    let claims = state.token_signer.verify_access_token(token).map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("expired") {
+            ApiError::new(ErrorKind::TokenExpired)
+        } else {
+            ApiError::new(ErrorKind::TokenInvalid)
+        }
+    })?;
+
+    let now = Utc::now();
+    if claims.is_expired(now) {
+        return Err(ApiError::new(ErrorKind::TokenExpired));
+    }
+
+    // Validate issuer and audience claims match server configuration exactly
+    if claims.iss.as_ref() != state.settings.auth.issuer {
+        tracing::warn!(
+            claim_iss = %claims.iss,
+            expected_iss = %state.settings.auth.issuer,
+            "rejecting access token with mismatched issuer claim"
+        );
+        return Err(ApiError::new(ErrorKind::TokenInvalid));
+    }
+    if claims.aud.as_ref() != state.settings.auth.audience {
+        tracing::warn!(
+            claim_aud = %claims.aud,
+            expected_aud = %state.settings.auth.audience,
+            "rejecting access token with mismatched audience claim"
+        );
+        return Err(ApiError::new(ErrorKind::TokenInvalid));
+    }
+
+    // Distributed revocation check: fail-closed if blacklisted in Redis or on cache failure
+    let blacklist_key = format!("blacklist:session:{}", claims.sid);
+    match state.token_store.get_token(&blacklist_key).await {
+        Ok(Some(_)) => return Err(ApiError::new(ErrorKind::TokenInvalid)),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!(error = %e, "failed to query session blacklist during auth extraction; failing closed");
+            return Err(ApiError::new(ErrorKind::ServiceUnavailable));
+        }
+    }
+
+    // Validate session state in database to ensure session has not been revoked or replaced
+    let session = state
+        .session_repo
+        .find_by_id(&claims.sid)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "failed to query session during auth extraction");
+            ApiError::new(ErrorKind::Internal)
+        })?
+        .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
+
+    if !session.is_valid(now) {
+        return Err(ApiError::new(ErrorKind::TokenInvalid));
+    }
+
+    // Query user to ensure account exists and retrieve status/role
+    let user = state
+        .user_repo
+        .find_by_id(&claims.sub)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "failed to query user during auth extraction");
+            ApiError::new(ErrorKind::Internal)
+        })?
+        .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
+
+    Ok((claims, user))
 }
 
 /// Extractor enforcing that the authenticated user possesses administrative privileges.
@@ -259,9 +299,10 @@ impl FromRequestParts<AppState> for StepUpUser {
     }
 }
 
-/// Extracts access token from Authorization header (`Bearer <token>`) or Cookie (`__Host-access_token=<token>`).
+/// Extracts access token from Authorization header (`Bearer <token>`) or Cookie
+/// (`__Host-access_token=<token>`), enforcing the configured [`TokenDeliveryMode`].
 #[inline]
-fn extract_token(parts: &Parts) -> Result<&str, ApiError> {
+fn extract_token(parts: &Parts, mode: TokenDeliveryMode) -> Result<&str, ApiError> {
     // 1. Authorization: Bearer <token>
     let bearer = parts
         .headers
@@ -285,16 +326,25 @@ fn extract_token(parts: &Parts) -> Result<&str, ApiError> {
                 .find(|t| !t.is_empty())
         });
 
-    match (bearer, cookie_token) {
+    match (mode, bearer, cookie_token) {
         // Hybrid requests mixing both channels are rejected outright so a
         // caller-supplied header can never shadow (or be confused with) a
         // browser session cookie.
-        (Some(_), Some(_)) => {
+        (_, Some(_), Some(_)) => {
             tracing::warn!("rejecting hybrid request carrying both Bearer header and cookie");
             Err(ApiError::new(ErrorKind::Unauthenticated))
         }
-        (Some(token), None) | (None, Some(token)) => Ok(token),
-        (None, None) => Err(ApiError::new(ErrorKind::Unauthenticated)),
+        (TokenDeliveryMode::CookieOnly, Some(_), None) => {
+            tracing::warn!("rejecting Bearer header in cookie_only token delivery mode");
+            Err(ApiError::new(ErrorKind::Unauthenticated))
+        }
+        (TokenDeliveryMode::HeaderOnly, None, Some(_)) => {
+            tracing::warn!("rejecting auth cookie in header_only token delivery mode");
+            Err(ApiError::new(ErrorKind::Unauthenticated))
+        }
+        (TokenDeliveryMode::Dual | TokenDeliveryMode::HeaderOnly, Some(token), None)
+        | (TokenDeliveryMode::Dual | TokenDeliveryMode::CookieOnly, None, Some(token)) => Ok(token),
+        (_, None, None) => Err(ApiError::new(ErrorKind::Unauthenticated)),
     }
 }
 
@@ -883,7 +933,7 @@ mod tests {
             .ok_or("missing auth header")?
             .as_bytes();
 
-        let token = extract_token(&parts).map_err(|_| "expected token")?;
+        let token = extract_token(&parts, TokenDeliveryMode::Dual).map_err(|_| "expected token")?;
         assert_eq!(token, "abc.def.ghi");
         let start = hdr_bytes.as_ptr() as usize;
         let end = start + hdr_bytes.len();
@@ -904,7 +954,7 @@ mod tests {
             .ok_or("missing cookie header")?
             .as_bytes();
 
-        let token = extract_token(&parts).map_err(|_| "expected token")?;
+        let token = extract_token(&parts, TokenDeliveryMode::Dual).map_err(|_| "expected token")?;
         assert_eq!(token, "tok_123");
         let start = hdr_bytes.as_ptr() as usize;
         let end = start + hdr_bytes.len();
@@ -915,7 +965,7 @@ mod tests {
             .header(AUTHORIZATION, "Bearer    ")
             .body(())?;
         let (empty_parts, ()) = empty_req.into_parts();
-        assert!(extract_token(&empty_parts).is_err());
+        assert!(extract_token(&empty_parts, TokenDeliveryMode::Dual).is_err());
         Ok(())
     }
 
@@ -929,7 +979,7 @@ mod tests {
             .body(())?;
         let (parts, ()) = req.into_parts();
 
-        let err = extract_token(&parts)
+        let err = extract_token(&parts, TokenDeliveryMode::Dual)
             .err()
             .ok_or("hybrid Bearer+cookie request must be rejected")?;
         assert_eq!(err.kind(), ErrorKind::Unauthenticated);
@@ -963,7 +1013,7 @@ mod tests {
             .body(())?;
         let (parts, ()) = req.into_parts();
 
-        let err = extract_token(&parts)
+        let err = extract_token(&parts, TokenDeliveryMode::Dual)
             .err()
             .ok_or("unprefixed cookie must not authenticate")?;
         assert_eq!(err.kind(), ErrorKind::Unauthenticated);

@@ -8,8 +8,11 @@ use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
+use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
 use crate::application::workers::events::AppEvent;
+use crate::application::workers::templates::{MailTemplateEngine, MailTemplateKind};
 use crate::domain::value_objects::EmailAddress;
+use crate::ports::cache::TokenStore;
 use crate::ports::repositories::{
     AuditLogRepository, AuditOutbox, SessionRepository, UserRepository,
 };
@@ -22,6 +25,7 @@ pub struct EventWorker {
     mail_provider: Arc<dyn MailProvider>,
     audit_repo: Arc<dyn AuditLogRepository>,
     base_url: String,
+    templates: MailTemplateEngine,
     outbox: Option<OutboxDrain>,
 }
 
@@ -54,7 +58,7 @@ const MAIL_SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// A rendered outbound e-mail.
 struct OutboundMail {
     to: EmailAddress,
-    subject: &'static str,
+    subject: String,
     text: String,
     html: String,
     kind: &'static str,
@@ -74,8 +78,16 @@ impl EventWorker {
             mail_provider,
             audit_repo,
             base_url,
+            templates: MailTemplateEngine::default(),
             outbox: None,
         }
+    }
+
+    /// Configures the customizable transactional e-mail template engine.
+    #[must_use]
+    pub fn with_templates(mut self, templates: MailTemplateEngine) -> Self {
+        self.templates = templates;
+        self
     }
 
     /// Drains the durable audit outbox: immediately when `wake` is notified and
@@ -273,30 +285,28 @@ impl EventWorker {
         match event {
             AppEvent::SendVerificationEmail { to, token } => {
                 let link = format!("{base}/verify-email?token={token}");
+                let rendered = self
+                    .templates
+                    .render(MailTemplateKind::Verification, &link, 24);
                 Some(OutboundMail {
                     to: to.clone(),
-                    subject: "Verify your email address",
-                    text: format!(
-                        "Please verify your email address by visiting:\n{link}\n\nThis link will expire in 24 hours."
-                    ),
-                    html: format!(
-                        "<p>Please verify your email address by clicking <a href=\"{link}\">here</a>.</p><p>This link will expire in 24 hours.</p>"
-                    ),
-                    kind: "verification_email",
+                    subject: rendered.subject,
+                    text: rendered.text,
+                    html: rendered.html,
+                    kind: rendered.kind,
                 })
             }
             AppEvent::SendPasswordResetEmail { to, token } => {
                 let link = format!("{base}/reset-password?token={token}");
+                let rendered = self
+                    .templates
+                    .render(MailTemplateKind::PasswordReset, &link, 1);
                 Some(OutboundMail {
                     to: to.clone(),
-                    subject: "Reset your password",
-                    text: format!(
-                        "You requested a password reset. Visit the link below to set a new password:\n{link}\n\nThis link will expire in 1 hour.\nIf you did not request this, you can ignore this email."
-                    ),
-                    html: format!(
-                        "<p>You requested a password reset. Click <a href=\"{link}\">here</a> to set a new password.</p><p>This link will expire in 1 hour.</p><p>If you did not request this, you can ignore this email.</p>"
-                    ),
-                    kind: "password_reset_email",
+                    subject: rendered.subject,
+                    text: rendered.text,
+                    html: rendered.html,
+                    kind: rendered.kind,
                 })
             }
             AppEvent::LogAudit(_) => None,
@@ -306,7 +316,7 @@ impl EventWorker {
 
 /// Delivers one e-mail, bounded by [`MAIL_SEND_TIMEOUT`]; failures are logged.
 async fn deliver_mail(provider: &dyn MailProvider, mail: &OutboundMail) {
-    let send = provider.send_email(&mail.to, mail.subject, &mail.text, &mail.html);
+    let send = provider.send_email(&mail.to, &mail.subject, &mail.text, &mail.html);
     match tokio::time::timeout(MAIL_SEND_TIMEOUT, send).await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -323,10 +333,12 @@ async fn deliver_mail(provider: &dyn MailProvider, mail: &OutboundMail) {
     }
 }
 
-/// Periodic garbage collection worker that purges expired sessions and stale unverified user accounts.
+/// Periodic garbage collection worker that purges expired sessions, stale
+/// unverified user accounts, and grace-period-elapsed `pending_deletion` accounts.
 pub struct RetentionGcWorker {
     session_repo: Arc<dyn SessionRepository>,
     user_repo: Arc<dyn UserRepository>,
+    token_store: Option<Arc<dyn TokenStore>>,
     interval: Duration,
     batch_size: u32,
     unverified_retention: Duration,
@@ -355,10 +367,19 @@ impl RetentionGcWorker {
         Self {
             session_repo,
             user_repo,
+            token_store: None,
             interval,
             batch_size,
             unverified_retention,
         }
+    }
+
+    /// Attaches a distributed [`TokenStore`] so active sessions revoked during
+    /// account deletion GC are immediately blacklisted across replicas.
+    #[must_use]
+    pub fn with_token_store(mut self, token_store: Arc<dyn TokenStore>) -> Self {
+        self.token_store = Some(token_store);
+        self
     }
 
     /// Runs periodic purging until shutdown is requested.
@@ -378,8 +399,8 @@ impl RetentionGcWorker {
         .await;
     }
 
-    /// Purges expired sessions and stale unverified accounts once.
-    async fn purge_once(&self) {
+    /// Purges expired sessions, stale unverified accounts, and due pending-deletion accounts once.
+    pub async fn purge_once(&self) {
         // 1. Purge expired sessions
         match self.session_repo.purge_expired(self.batch_size).await {
             Ok(count) => {
@@ -396,9 +417,10 @@ impl RetentionGcWorker {
         }
 
         // 2. Purge stale unverified user accounts
+        let now = Utc::now();
         let cutoff_chrono = chrono::Duration::from_std(self.unverified_retention)
             .unwrap_or_else(|_| chrono::Duration::days(7));
-        let cutoff = Utc::now() - cutoff_chrono;
+        let cutoff = now - cutoff_chrono;
 
         match self
             .user_repo
@@ -415,6 +437,73 @@ impl RetentionGcWorker {
             }
             Err(e) => {
                 error!(error = %e, "retention GC failed to purge expired unverified users");
+            }
+        }
+
+        // 3. Permanently anonymize/purge accounts whose deletion grace period has elapsed
+        match self
+            .user_repo
+            .find_due_for_deletion(now, self.batch_size)
+            .await
+        {
+            Ok(due_users) => {
+                let mut purged_count: u64 = 0;
+                for user_id in due_users {
+                    match self
+                        .session_repo
+                        .revoke_all_user_sessions(&user_id, None, "account_deleted")
+                        .await
+                    {
+                        Ok(revoked_ids) => {
+                            if !revoked_ids.is_empty()
+                                && let Some(ref token_store) = self.token_store
+                                && let Err(e) = blacklist_sessions(
+                                    token_store.clone(),
+                                    &revoked_ids,
+                                    SESSION_BLACKLIST_TTL,
+                                )
+                                .await
+                            {
+                                error!(
+                                    error = %e,
+                                    user_id = %user_id,
+                                    "retention GC failed to blacklist revoked sessions"
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            error!(
+                                error = %e,
+                                user_id = %user_id,
+                                "retention GC failed to revoke sessions for due user"
+                            );
+                            continue;
+                        }
+                    }
+
+                    match self.user_repo.anonymize_and_purge_user(&user_id, now).await {
+                        Ok(true) => {
+                            purged_count = purged_count.saturating_add(1);
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            error!(
+                                error = %e,
+                                user_id = %user_id,
+                                "retention GC failed to anonymize/purge due user"
+                            );
+                        }
+                    }
+                }
+                if purged_count > 0 {
+                    info!(
+                        purged_deleted_users = purged_count,
+                        "retention GC permanently anonymized grace-period-elapsed accounts"
+                    );
+                }
+            }
+            Err(e) => {
+                error!(error = %e, "retention GC failed to query accounts due for deletion");
             }
         }
     }

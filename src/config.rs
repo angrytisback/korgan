@@ -12,20 +12,23 @@
 //! accidental logging never reveal them. [`Settings::validate`] runs after
 //! deserialization and reports **every** problem at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::engine::general_purpose::{
+    STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
+};
 use config::{Config, Environment, File, FileFormat};
-use ed25519_dalek::SigningKey;
-use ed25519_dalek::pkcs8::DecodePrivateKey;
+use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use ipnetwork::IpNetwork;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use thiserror::Error;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// Embedded base configuration.
 const DEFAULT_CONFIG_TOML: &str = include_str!("../config/default.toml");
@@ -61,8 +64,28 @@ const ENV_ALIASES: &[(&str, &str)] = &[
         "KORGAN__OAUTH__GITHUB_CLIENT_SECRET",
         "KORGAN__OAUTH__GITHUB__CLIENT_SECRET",
     ),
+    (
+        "KORGAN__OAUTH__APPLE_CLIENT_ID",
+        "KORGAN__OAUTH__APPLE__CLIENT_ID",
+    ),
+    (
+        "KORGAN__OAUTH__APPLE_TEAM_ID",
+        "KORGAN__OAUTH__APPLE__TEAM_ID",
+    ),
+    (
+        "KORGAN__OAUTH__APPLE_KEY_ID",
+        "KORGAN__OAUTH__APPLE__KEY_ID",
+    ),
+    (
+        "KORGAN__OAUTH__APPLE_PRIVATE_KEY_PEM",
+        "KORGAN__OAUTH__APPLE__PRIVATE_KEY_PEM",
+    ),
     ("KORGAN__WEBAUTHN_RP_ID", "KORGAN__WEBAUTHN__RP_ID"),
     ("KORGAN__WEBAUTHN_RP_ORIGIN", "KORGAN__WEBAUTHN__RP_ORIGIN"),
+    (
+        "KORGAN__WEBAUTHN_ALLOWED_ORIGINS",
+        "KORGAN__WEBAUTHN__ALLOWED_ORIGINS",
+    ),
 ];
 
 /// OWASP ASVS / project minimums for Argon2id.
@@ -262,6 +285,16 @@ pub struct ServerSettings {
     /// metrics are no longer served on the public listener.
     #[serde(default)]
     pub metrics_addr: Option<String>,
+    /// Optional trusted reverse-proxy header for client IP extraction
+    /// (e.g. `CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For`).
+    /// When unset (and `rate_limit.trust_proxy_headers` is `false`), proxy
+    /// headers are ignored and only the direct socket peer IP is used.
+    #[serde(default)]
+    pub trusted_proxy_header: Option<String>,
+    /// Optional CIDR allow-list of reverse proxies permitted to supply the
+    /// trusted proxy header (TOML array or comma-separated env string).
+    #[serde(default, deserialize_with = "deserialize_string_list")]
+    pub trusted_proxy_cidrs: Vec<String>,
 }
 
 /// Logging / tracing settings.
@@ -314,6 +347,27 @@ pub struct RedisSettings {
     pub key_prefix: String,
 }
 
+/// A retired Ed25519 public verifying key retained for zero-downtime JWKS rotation.
+///
+/// Key material is zeroized from memory on drop.
+#[derive(Clone, PartialEq, Eq, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+pub struct PreviousEd25519PublicKey {
+    /// Key identifier (`kid`) matching JWT headers signed with this retired key.
+    pub kid: String,
+    /// SubjectPublicKeyInfo PEM (`-----BEGIN PUBLIC KEY-----...`) or raw 32-byte Base64/Base64URL public key.
+    pub public_key_pem: String,
+}
+
+impl std::fmt::Debug for PreviousEd25519PublicKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviousEd25519PublicKey")
+            .field("kid", &self.kid)
+            .field("public_key_pem", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Cryptographic parameters and key material.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -331,6 +385,9 @@ pub struct CryptoSettings {
     pub ed25519_key_id: String,
     /// PKCS#8 PEM encoded Ed25519 private key (`\n` escapes accepted).
     pub ed25519_private_key_pem: SecretString,
+    /// Retired Ed25519 public verifying keys for zero-downtime JWKS rotation.
+    #[serde(default, deserialize_with = "deserialize_previous_ed25519_keys")]
+    pub previous_ed25519_public_keys: Vec<PreviousEd25519PublicKey>,
     /// Base64 encoded 32-byte AES-256-GCM master key.
     pub aes_master_key: SecretString,
 }
@@ -348,6 +405,71 @@ impl CryptoSettings {
                 .expose_secret()
                 .replace("\\n", "\n"),
         )
+    }
+
+    /// Parses and validates all configured retired Ed25519 public keys.
+    ///
+    /// Accepts either SubjectPublicKeyInfo PEM (`-----BEGIN PUBLIC KEY-----`) or
+    /// raw 32-byte standard/URL-safe Base64 encodings.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message when any entry has an empty/duplicate `kid`,
+    /// collides with the active `ed25519_key_id`, or contains invalid key bytes.
+    pub fn decode_previous_ed25519_public_keys(
+        &self,
+    ) -> Result<Vec<(String, VerifyingKey)>, String> {
+        let mut seen_kids = HashSet::with_capacity(self.previous_ed25519_public_keys.len() + 1);
+        seen_kids.insert(self.ed25519_key_id.as_str());
+
+        let mut decoded = Vec::with_capacity(self.previous_ed25519_public_keys.len());
+        for (idx, entry) in self.previous_ed25519_public_keys.iter().enumerate() {
+            let kid = entry.kid.trim();
+            if kid.is_empty() {
+                return Err(format!(
+                    "crypto.previous_ed25519_public_keys[{idx}].kid must not be empty"
+                ));
+            }
+            if !seen_kids.insert(kid) {
+                return Err(format!(
+                    "crypto.previous_ed25519_public_keys contains duplicate or active kid '{kid}'"
+                ));
+            }
+
+            let normalized = Zeroizing::new(entry.public_key_pem.replace("\\n", "\n"));
+            let trimmed = normalized.trim();
+            let verifying_key = if trimmed.contains("BEGIN PUBLIC KEY") {
+                VerifyingKey::from_public_key_pem(trimmed).map_err(|_| {
+                    format!(
+                        "crypto.previous_ed25519_public_keys[{idx}] (kid '{kid}') is not a valid SPKI PEM Ed25519 public key"
+                    )
+                })?
+            } else {
+                let raw = Zeroizing::new(
+                    BASE64_URL_SAFE_NO_PAD
+                        .decode(trimmed)
+                        .or_else(|_| BASE64_STANDARD.decode(trimmed))
+                        .map_err(|_| {
+                            format!(
+                                "crypto.previous_ed25519_public_keys[{idx}] (kid '{kid}') must be valid SPKI PEM or Base64 Ed25519 public key"
+                            )
+                        })?,
+                );
+                let bytes: [u8; 32] = raw.as_slice().try_into().map_err(|_| {
+                    format!(
+                        "crypto.previous_ed25519_public_keys[{idx}] (kid '{kid}') must decode to exactly 32 bytes"
+                    )
+                })?;
+                VerifyingKey::from_bytes(&bytes).map_err(|_| {
+                    format!(
+                        "crypto.previous_ed25519_public_keys[{idx}] (kid '{kid}') is not a valid Ed25519 point"
+                    )
+                })?
+            };
+
+            decoded.push((kid.to_owned(), verifying_key));
+        }
+        Ok(decoded)
     }
 
     /// Decodes the AES-256-GCM master key; the result is zeroized on drop.
@@ -412,12 +534,32 @@ pub struct MailSettings {
     pub from_address: String,
     /// `From` display name.
     pub from_name: String,
+    /// Application brand name used in transactional e-mails and TOTP issuer.
+    #[serde(default = "default_app_name")]
+    pub app_name: String,
+    /// Optional support contact e-mail displayed in transactional e-mails.
+    #[serde(default)]
+    pub support_email: Option<String>,
+    /// Default template locale (`"en"` or `"tr"`).
+    #[serde(default = "default_mail_locale")]
+    pub default_locale: String,
+    /// Optional filesystem directory containing custom e-mail templates.
+    #[serde(default)]
+    pub template_dir: Option<String>,
     /// SMTP provider settings.
     pub smtp: SmtpSettings,
     /// Resend provider settings.
     pub resend: ResendSettings,
     /// SES provider settings.
     pub ses: SesSettings,
+}
+
+fn default_app_name() -> String {
+    "Korgan".to_owned()
+}
+
+fn default_mail_locale() -> String {
+    "en".to_owned()
 }
 
 /// SMTP provider settings.
@@ -512,6 +654,9 @@ pub struct OAuthSettings {
     pub google: OAuthClientSettings,
     /// GitHub OAuth settings.
     pub github: OAuthClientSettings,
+    /// Apple Sign-In OAuth2 / OIDC settings.
+    #[serde(default)]
+    pub apple: AppleOAuthSettings,
 }
 
 /// Settings for an individual OAuth2 identity provider.
@@ -532,14 +677,62 @@ pub struct OAuthClientSettings {
     pub redirect_uri: Option<String>,
 }
 
+/// Settings for Sign in with Apple (ES256 dynamic `client_secret` + OIDC `id_token`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AppleOAuthSettings {
+    /// Whether Apple Sign-In is enabled.
+    pub enabled: bool,
+    /// Apple Services ID (used as `client_id` and expected `aud` in `id_token`).
+    pub client_id: Option<String>,
+    /// 10-character Apple Developer Team ID (`iss` in client_secret JWT).
+    pub team_id: Option<String>,
+    /// 10-character Apple Sign-In Key ID (`kid` in client_secret JWT header).
+    pub key_id: Option<String>,
+    /// PKCS#8 PEM encoded P-256 private key (`.p8`; `\n` escapes accepted).
+    pub private_key_pem: Option<SecretString>,
+    /// Configured Apple callback redirect URI (`form_post`).
+    pub redirect_uri: Option<String>,
+}
+
+impl AppleOAuthSettings {
+    /// Returns the P-256 private key PEM with literal `\n` escapes expanded.
+    #[must_use]
+    pub fn normalized_private_key_pem(&self) -> Option<SecretString> {
+        self.private_key_pem
+            .as_ref()
+            .map(|s| SecretString::from(s.expose_secret().replace("\\n", "\n")))
+    }
+}
+
 /// WebAuthn / Passkeys Relying Party settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WebauthnSettings {
     /// Relying Party identifier (e.g. "localhost" or domain name).
     pub rp_id: String,
-    /// Relying Party origin (e.g. `http://localhost:8080` or `https://auth.example.com`).
+    /// Legacy single Relying Party origin (e.g. `http://localhost:8080`).
+    /// Used as a single-element list when `allowed_origins` is empty.
     pub rp_origin: String,
+    /// Multi-origin allow-list (TOML array or comma-separated env string).
+    /// When non-empty, supersedes `rp_origin`.
+    #[serde(default, deserialize_with = "deserialize_string_list")]
+    pub allowed_origins: Vec<String>,
+}
+
+impl WebauthnSettings {
+    /// Returns the effective list of allowed WebAuthn origins.
+    ///
+    /// Uses `allowed_origins` when non-empty; otherwise falls back to `[rp_origin]`
+    /// for backward compatibility.
+    #[must_use]
+    pub fn effective_origins(&self) -> Vec<&str> {
+        if self.allowed_origins.is_empty() {
+            vec![self.rp_origin.as_str()]
+        } else {
+            self.allowed_origins.iter().map(String::as_str).collect()
+        }
+    }
 }
 
 impl Settings {
@@ -661,6 +854,21 @@ impl Settings {
                 );
             }
         }
+        if let Some(ref header) = server.trusted_proxy_header {
+            let trimmed = header.trim();
+            if trimmed.is_empty() || http::HeaderName::from_bytes(trimmed.as_bytes()).is_err() {
+                problems.push(
+                    "server.trusted_proxy_header must be a valid HTTP header name".to_owned(),
+                );
+            }
+        }
+        for cidr in &server.trusted_proxy_cidrs {
+            if cidr.parse::<IpNetwork>().is_err() {
+                problems.push(format!(
+                    "server.trusted_proxy_cidrs contains invalid CIDR/IP '{cidr}'"
+                ));
+            }
+        }
     }
 
     fn validate_storage(&self, problems: &mut Vec<String>) {
@@ -748,6 +956,9 @@ impl Settings {
                     .to_owned(),
             );
         }
+        if let Err(problem) = crypto.decode_previous_ed25519_public_keys() {
+            problems.push(problem);
+        }
         if let Err(problem) = crypto.decode_aes_master_key() {
             problems.push(problem);
         }
@@ -814,6 +1025,27 @@ impl Settings {
         if !mail.from_address.contains('@') {
             problems.push("mail.from_address must be an e-mail address".to_owned());
         }
+        if mail.app_name.trim().is_empty() {
+            problems.push("mail.app_name must not be empty".to_owned());
+        }
+        if let Some(ref support) = mail.support_email
+            && !support.trim().is_empty()
+            && !support.contains('@')
+        {
+            problems.push("mail.support_email must be a valid e-mail address".to_owned());
+        }
+        let locale_lc = mail.default_locale.trim().to_ascii_lowercase();
+        if !matches!(locale_lc.as_str(), "en" | "tr") {
+            problems.push(format!(
+                "mail.default_locale '{}' is unsupported; expected 'en' or 'tr'",
+                mail.default_locale
+            ));
+        }
+        if let Some(ref dir) = mail.template_dir
+            && dir.trim().is_empty()
+        {
+            problems.push("mail.template_dir must not be empty when set".to_owned());
+        }
         match mail.provider {
             MailProvider::Console => {
                 if self.is_production() {
@@ -834,26 +1066,22 @@ impl Settings {
                 }
             }
             MailProvider::Resend => {
-                if mail.resend.api_key.is_none() {
+                if mail
+                    .resend
+                    .api_key
+                    .as_ref()
+                    .is_none_or(|k| k.expose_secret().trim().is_empty())
+                {
                     problems
                         .push("mail.resend.api_key is required when provider = resend".to_owned());
                 }
                 check_http_url("mail.resend.api_url", &mail.resend.api_url, problems);
             }
             MailProvider::Ses => {
-                if mail
-                    .ses
-                    .region
-                    .as_deref()
-                    .is_none_or(|r| r.trim().is_empty())
-                    || mail.ses.access_key_id.is_none()
-                    || mail.ses.secret_access_key.is_none()
-                {
-                    problems.push(
-                        "mail.ses.region, access_key_id and secret_access_key are required when provider = ses"
-                            .to_owned(),
-                    );
-                }
+                problems.push(
+                    "mail.provider = ses is not yet implemented; select 'smtp', 'resend', or 'console' (development only)"
+                        .to_owned(),
+                );
             }
         }
     }
@@ -931,6 +1159,17 @@ impl Settings {
                         .to_owned(),
                 );
             }
+            match self.oauth.google.redirect_uri.as_deref() {
+                Some(uri) if !uri.trim().is_empty() => {
+                    check_http_url("oauth.google.redirect_uri", uri, problems);
+                }
+                _ => {
+                    problems.push(
+                        "oauth.google.redirect_uri must not be empty when google oauth is enabled"
+                            .to_owned(),
+                    );
+                }
+            }
         }
         if self.oauth.github.enabled {
             if self
@@ -959,19 +1198,94 @@ impl Settings {
                         .to_owned(),
                 );
             }
+            match self.oauth.github.redirect_uri.as_deref() {
+                Some(uri) if !uri.trim().is_empty() => {
+                    check_http_url("oauth.github.redirect_uri", uri, problems);
+                }
+                _ => {
+                    problems.push(
+                        "oauth.github.redirect_uri must not be empty when github oauth is enabled"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        if self.oauth.apple.enabled {
+            let apple = &self.oauth.apple;
+            if apple.client_id.as_deref().unwrap_or("").trim().is_empty() {
+                problems.push(
+                    "oauth.apple.client_id must not be empty when apple oauth is enabled"
+                        .to_owned(),
+                );
+            }
+            if apple.team_id.as_deref().unwrap_or("").trim().is_empty() {
+                problems.push(
+                    "oauth.apple.team_id must not be empty when apple oauth is enabled".to_owned(),
+                );
+            }
+            if apple.key_id.as_deref().unwrap_or("").trim().is_empty() {
+                problems.push(
+                    "oauth.apple.key_id must not be empty when apple oauth is enabled".to_owned(),
+                );
+            }
+            if apple
+                .private_key_pem
+                .as_ref()
+                .is_none_or(|s| s.expose_secret().trim().is_empty())
+            {
+                problems.push(
+                    "oauth.apple.private_key_pem must not be empty when apple oauth is enabled"
+                        .to_owned(),
+                );
+            }
+            match apple.redirect_uri.as_deref() {
+                Some(uri) if !uri.trim().is_empty() => {
+                    check_http_url("oauth.apple.redirect_uri", uri, problems);
+                }
+                _ => {
+                    problems.push(
+                        "oauth.apple.redirect_uri must not be empty when apple oauth is enabled"
+                            .to_owned(),
+                    );
+                }
+            }
         }
     }
 
     fn validate_webauthn(&self, problems: &mut Vec<String>) {
-        if self.webauthn.rp_id.trim().is_empty() {
+        let rp_id = self.webauthn.rp_id.trim();
+        if rp_id.is_empty() {
             problems.push("webauthn.rp_id must not be empty".to_owned());
         }
-        check_origin(
-            "webauthn.rp_origin",
-            &self.webauthn.rp_origin,
-            self.is_production(),
-            problems,
-        );
+        let origins = self.webauthn.effective_origins();
+        if origins.is_empty() {
+            problems.push(
+                "webauthn.allowed_origins or webauthn.rp_origin must specify at least one origin"
+                    .to_owned(),
+            );
+            return;
+        }
+        let field_name = if self.webauthn.allowed_origins.is_empty() {
+            "webauthn.rp_origin"
+        } else {
+            "webauthn.allowed_origins"
+        };
+        let rp_id_lc = rp_id.to_ascii_lowercase();
+        let suffix = format!(".{rp_id_lc}");
+        for origin in origins {
+            check_origin(field_name, origin, self.is_production(), problems);
+            if !rp_id_lc.is_empty()
+                && let Ok(parsed) = url::Url::parse(origin)
+                && let Some(host) = parsed.host_str()
+            {
+                let host_lc = host.to_ascii_lowercase();
+                if host_lc != rp_id_lc && !host_lc.ends_with(&suffix) {
+                    problems.push(format!(
+                        "{field_name} origin '{origin}' host '{host}' is not consistent with webauthn.rp_id '{rp_id}'"
+                    ));
+                }
+            }
+        }
     }
 
     /// Parsed address of the dedicated metrics listener, if configured.
@@ -1007,6 +1321,79 @@ impl ServerSettings {
     pub const fn shutdown_grace(&self) -> Duration {
         Duration::from_secs(self.shutdown_grace_secs)
     }
+
+    /// Parses configured `trusted_proxy_cidrs` into [`IpNetwork`] values.
+    #[must_use]
+    pub fn parsed_trusted_proxy_cidrs(&self) -> Vec<IpNetwork> {
+        self.trusted_proxy_cidrs
+            .iter()
+            .filter_map(|s| s.parse::<IpNetwork>().ok())
+            .collect()
+    }
+}
+
+/// Deserializes `crypto.previous_ed25519_public_keys` from either:
+/// - a TOML sequence of `{ kid, public_key_pem }` tables,
+/// - a JSON array string `[{"kid":"...","public_key_pem":"..."}]`, or
+/// - a comma-separated string of `kid=pem_or_base64` pairs.
+fn deserialize_previous_ed25519_keys<'de, D>(
+    deserializer: D,
+) -> Result<Vec<PreviousEd25519PublicKey>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct PrevKeysVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for PrevKeysVisitor {
+        type Value = Vec<PreviousEd25519PublicKey>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(
+                "a sequence of { kid, public_key_pem } objects, a JSON array string, or comma-separated kid=key pairs",
+            )
+        }
+
+        fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(Vec::new());
+            }
+            if trimmed.starts_with('[') {
+                return serde_json::from_str::<Vec<PreviousEd25519PublicKey>>(trimmed)
+                    .map_err(E::custom);
+            }
+            let mut items = Vec::new();
+            for entry in trimmed.split(',') {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                let Some((kid, key)) = entry.split_once('=') else {
+                    return Err(E::custom(format!(
+                        "invalid previous_ed25519_public_keys entry '{entry}': expected 'kid=key' or JSON array"
+                    )));
+                };
+                items.push(PreviousEd25519PublicKey {
+                    kid: kid.trim().to_owned(),
+                    public_key_pem: key.trim().to_owned(),
+                });
+            }
+            Ok(items)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element::<PreviousEd25519PublicKey>()? {
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    deserializer.deserialize_any(PrevKeysVisitor)
 }
 
 /// Deserializes either a sequence of strings or one comma-separated string.

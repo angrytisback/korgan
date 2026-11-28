@@ -26,17 +26,33 @@ use crate::adapters::inbound::http::state::AppState;
 /// Cookie names that authenticate a browser session.
 const AUTH_COOKIE_PREFIXES: [&str; 2] = ["__Host-access_token=", "__Host-refresh_token="];
 
+/// Apple's cross-site `form_post` callback origin.
+const APPLE_OAUTH_ORIGIN: &str = "https://appleid.apple.com";
+/// Path for Apple Sign-In `form_post` callback (protected by `__Host-oauth_state` + PKCE).
+const APPLE_OAUTH_CALLBACK_PATH: &str = "/api/v1/auth/oauth/apple/callback";
+
 /// Rejects cross-origin state-changing requests (see module docs).
 pub async fn origin_check_middleware(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    if origin_permitted(
-        request.method(),
-        request.headers(),
-        &state.settings.server.cors_allowed_origins,
-    ) {
+    let is_apple_form_post = request.method() == Method::POST
+        && request.uri().path() == APPLE_OAUTH_CALLBACK_PATH
+        && !has_auth_cookie(request.headers())
+        && request
+            .headers()
+            .get(ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|o| o == APPLE_OAUTH_ORIGIN);
+
+    if is_apple_form_post
+        || origin_permitted(
+            request.method(),
+            request.headers(),
+            &state.settings.server.cors_allowed_origins,
+        )
+    {
         next.run(request).await
     } else {
         tracing::warn!(

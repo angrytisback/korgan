@@ -1,17 +1,18 @@
 //! `OAuth2` external authentication HTTP handlers.
 //!
 //! * `GET /api/v1/auth/oauth/:provider/url` - generate authorization URL with CSRF state
-//! * `GET /api/v1/auth/oauth/:provider/callback` - process OAuth provider callback
+//! * `GET /api/v1/auth/oauth/:provider/callback` - process OAuth provider redirect callback
+//! * `POST /api/v1/auth/oauth/:provider/callback` - process Apple `form_post` callback
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use cookie::time::Duration as CookieDuration;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::auth::{AuthTokensResponse, attach_auth_cookies};
+use super::auth::{AuthTokensResponse, deliver_auth_tokens};
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
 use crate::adapters::inbound::http::extractors::ClientMetadata;
 use crate::adapters::inbound::http::state::AppState;
@@ -52,7 +53,7 @@ pub struct OAuthCallbackQuery {
     tag = "Auth",
     operation_id = "auth_oauth_url",
     params(
-        ("provider" = String, Path, description = "OAuth provider ('google' or 'github')", example = "google")
+        ("provider" = String, Path, description = "OAuth provider ('google', 'github', or 'apple')", example = "google")
     ),
     responses(
         (status = 200, description = "Authorization URL and state generated", body = OAuthUrlResponse),
@@ -68,11 +69,18 @@ pub async fn generate_url(
     let provider = OAuthProvider::parse(&provider_str)?;
     let res = state.generate_oauth_url_use_case.execute(provider).await?;
 
+    // Apple Sign-In posts cross-site (`response_mode=form_post` from appleid.apple.com),
+    // which requires `SameSite=None; Secure` so browsers attach the anti-CSRF cookie.
+    let same_site = match provider {
+        OAuthProvider::Apple => SameSite::None,
+        OAuthProvider::Google | OAuthProvider::GitHub => SameSite::Lax,
+    };
+
     let host_state_cookie = Cookie::build(("__Host-oauth_state", res.state.clone()))
         .path("/")
         .http_only(true)
         .secure(true)
-        .same_site(SameSite::Lax)
+        .same_site(same_site)
         .max_age(CookieDuration::seconds(300))
         .build();
 
@@ -87,14 +95,14 @@ pub async fn generate_url(
     ))
 }
 
-/// Processes an external `OAuth2` identity provider callback.
+/// Processes an external `OAuth2` identity provider redirect callback (`GET`).
 #[utoipa::path(
     get,
     path = "/api/v1/auth/oauth/{provider}/callback",
     tag = "Auth",
     operation_id = "auth_oauth_callback",
     params(
-        ("provider" = String, Path, description = "OAuth provider ('google' or 'github')", example = "google"),
+        ("provider" = String, Path, description = "OAuth provider ('google', 'github', or 'apple')", example = "google"),
         OAuthCallbackQuery
     ),
     responses(
@@ -112,34 +120,70 @@ pub async fn callback(
     Path(provider_str): Path<String>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> (CookieJar, Response) {
-    let cookie_state = jar
-        .get("__Host-oauth_state")
-        .or_else(|| jar.get("oauth_state"))
-        .map(|c| c.value().to_owned());
+    handle_oauth_callback(state, metadata, jar, provider_str, query.code, query.state).await
+}
+
+/// Processes an external `OAuth2` identity provider `form_post` callback (`POST`, used by Apple Sign-In).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/oauth/{provider}/callback",
+    tag = "Auth",
+    operation_id = "auth_oauth_callback_post",
+    params(
+        ("provider" = String, Path, description = "OAuth provider ('apple', 'google', or 'github')", example = "apple")
+    ),
+    responses(
+        (status = 200, description = "Authentication successful; tokens issued", body = AuthTokensResponse),
+        (status = 401, description = "Invalid credentials or code exchange failed", body = ProblemDetails),
+        (status = 403, description = "Invalid or expired anti-CSRF state parameter", body = ProblemDetails),
+        (status = 422, description = "Validation failed", body = ProblemDetails),
+        (status = 500, description = "Unexpected server error", body = ProblemDetails)
+    )
+)]
+pub async fn callback_post(
+    State(state): State<AppState>,
+    metadata: ClientMetadata,
+    jar: CookieJar,
+    Path(provider_str): Path<String>,
+    Form(form): Form<OAuthCallbackQuery>,
+) -> (CookieJar, Response) {
+    handle_oauth_callback(state, metadata, jar, provider_str, form.code, form.state).await
+}
+
+async fn handle_oauth_callback(
+    state: AppState,
+    metadata: ClientMetadata,
+    jar: CookieJar,
+    provider_str: String,
+    code: String,
+    oauth_state: String,
+) -> (CookieJar, Response) {
+    // Only accept the RFC 6265bis `__Host-oauth_state` cookie; never fall back
+    // to unprefixed `oauth_state` (defeats sibling-subdomain cookie tossing).
+    let cookie_state = jar.get("__Host-oauth_state").map(|c| c.value().to_owned());
+
+    let clear_same_site = if provider_str.eq_ignore_ascii_case("apple") {
+        SameSite::None
+    } else {
+        SameSite::Lax
+    };
 
     // Ensure anti-CSRF cookie is cleared with Max-Age=0 across all response branches
     let clear_host_cookie = Cookie::build(("__Host-oauth_state", ""))
         .path("/")
         .http_only(true)
         .secure(true)
-        .same_site(SameSite::Lax)
+        .same_site(clear_same_site)
         .max_age(CookieDuration::seconds(0))
         .build();
-    let clear_fallback_cookie = Cookie::build(("oauth_state", ""))
-        .path("/")
-        .http_only(true)
-        .secure(true)
-        .same_site(SameSite::Lax)
-        .max_age(CookieDuration::seconds(0))
-        .build();
-    let cleared_jar = jar.add(clear_host_cookie).add(clear_fallback_cookie);
+    let cleared_jar = jar.add(clear_host_cookie);
 
     let execute_result: Result<crate::application::dto::AuthTokensResult, ApiError> = async {
         let provider = OAuthProvider::parse(&provider_str)?;
         let cmd = OAuthCallbackCommand {
             provider,
-            code: query.code,
-            state: query.state,
+            code,
+            state: oauth_state,
             cookie_state,
             ip_address: metadata.ip,
             user_agent: metadata.user_agent,
@@ -156,14 +200,9 @@ pub async fn callback(
 
     match execute_result {
         Ok(tokens) => {
-            let mut final_jar = cleared_jar;
-            if metadata.client_type.is_web() {
-                final_jar = attach_auth_cookies(final_jar, &tokens, &state);
-            }
-            (
-                final_jar,
-                Json(AuthTokensResponse::from(tokens)).into_response(),
-            )
+            let (final_jar, response) =
+                deliver_auth_tokens(cleared_jar, tokens, metadata.client_type, &state);
+            (final_jar, Json(response).into_response())
         }
         Err(err) => (cleared_jar, err.into_response()),
     }

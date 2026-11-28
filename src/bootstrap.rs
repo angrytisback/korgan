@@ -4,10 +4,12 @@
 //! This is the only place that knows both the concrete adapters and the
 //! application layer; everything else depends on ports.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::ExposeSecret;
+use thiserror::Error;
 
 use crate::adapters::inbound::http::AppState;
 use crate::adapters::outbound::crypto::{
@@ -15,13 +17,15 @@ use crate::adapters::outbound::crypto::{
 };
 use crate::adapters::outbound::hibp::{NoopHibpClient, ReqwestHibpClient};
 use crate::adapters::outbound::mail::{ConsoleMailProvider, ResendMailProvider, SmtpMailProvider};
-use crate::adapters::outbound::oauth::{GithubOAuthAdapter, GoogleOAuthAdapter, NoopOAuthProvider};
+use crate::adapters::outbound::oauth::{
+    AppleOAuthAdapter, GithubOAuthAdapter, GoogleOAuthAdapter, NoopOAuthProvider,
+};
 use crate::adapters::outbound::postgres::{
     PostgresAuditLogRepository, PostgresOAuthAccountRepository, PostgresPasskeyRepository,
     PostgresSessionRepository, PostgresUnitOfWork, PostgresUserRepository,
 };
 use crate::adapters::outbound::redis::{RedisRateLimiter, RedisTokenStore};
-use crate::application::workers::{EventBus, EventWorker};
+use crate::application::workers::{EventBus, EventWorker, MailTemplateEngine};
 use crate::config::{MailProvider as ConfigMailProvider, Settings};
 use crate::domain::entities::OAuthProvider;
 use crate::ports::cache::{RateLimiterPort, TokenStore};
@@ -49,6 +53,33 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 /// already-applied migration was modified.
 pub async fn run_migrations(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await
+}
+
+/// Structured fail-closed startup error raised when an adapter or provider
+/// cannot be safely initialized (never silently falls back to a dummy/console adapter).
+#[derive(Debug, Error)]
+pub enum BootstrapError {
+    /// Selected mail provider is not implemented.
+    #[error("unsupported mail provider '{provider}': {reason}")]
+    UnsupportedMailProvider {
+        provider: &'static str,
+        reason: &'static str,
+    },
+    /// Required mail provider configuration is missing.
+    #[error("incomplete mail configuration for provider '{provider}': missing {missing}")]
+    MissingMailConfiguration {
+        provider: &'static str,
+        missing: &'static str,
+    },
+    /// Required OAuth2 provider configuration is missing while enabled.
+    #[error("incomplete OAuth configuration for enabled provider '{provider}': missing {missing}")]
+    MissingOAuthConfiguration {
+        provider: &'static str,
+        missing: &'static str,
+    },
+    /// Invalid retired Ed25519 verifying key configuration.
+    #[error("invalid retired Ed25519 public key configuration: {0}")]
+    InvalidPreviousKeys(String),
 }
 
 /// Boxed error returned while assembling the application.
@@ -97,10 +128,18 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
             settings.crypto.argon2_max_concurrency,
         )?);
 
-    let token_signer: Arc<dyn TokenSigner> = Arc::new(Ed25519JwtService::from_pkcs8_pem(
+    let mut jwt_service = Ed25519JwtService::from_pkcs8_pem(
         settings.crypto.normalized_ed25519_pem().expose_secret(),
         Some(settings.crypto.ed25519_key_id.clone()),
-    )?);
+    )?;
+    for (kid, verifying_key) in settings
+        .crypto
+        .decode_previous_ed25519_public_keys()
+        .map_err(BootstrapError::InvalidPreviousKeys)?
+    {
+        jwt_service.add_verifying_key(kid, verifying_key);
+    }
+    let token_signer: Arc<dyn TokenSigner> = Arc::new(jwt_service);
 
     let secret_cipher: Arc<dyn SecretCipher> = Arc::new(Aes256GcmCipher::from_base64(
         settings.crypto.aes_master_key.expose_secret(),
@@ -108,7 +147,7 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
 
     let totp_service: Arc<dyn TotpService> = Arc::new(Rfc6238TotpService::new());
 
-    // 5. External Services (HIBP & Mail & OAuth)
+    // 5. External Services (HIBP & Mail & OAuth) — strictly fail-closed, zero silent fallbacks
     let hibp_client: Arc<dyn HibpClient> = if settings.hibp.enabled {
         Arc::new(ReqwestHibpClient::new(settings.hibp.api_url.clone())?)
     } else {
@@ -117,6 +156,12 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
 
     let mail_provider: Arc<dyn MailProvider> = match settings.mail.provider {
         ConfigMailProvider::Console => {
+            if settings.is_production() {
+                return Err(Box::new(BootstrapError::UnsupportedMailProvider {
+                    provider: "console",
+                    reason: "console mail provider is forbidden in production",
+                }));
+            }
             Arc::new(ConsoleMailProvider::new(settings.mail.from_address.clone()))
         }
         ConfigMailProvider::Smtp => Arc::new(SmtpMailProvider::new(
@@ -124,59 +169,175 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
             &settings.mail.smtp,
         )?),
         ConfigMailProvider::Resend => {
-            if let Some(ref api_key) = settings.mail.resend.api_key {
-                Arc::new(ResendMailProvider::new(
-                    settings.mail.from_address.clone(),
-                    api_key.clone(),
-                ))
-            } else {
-                Arc::new(ConsoleMailProvider::new(settings.mail.from_address.clone()))
-            }
+            let api_key = settings
+                .mail
+                .resend
+                .api_key
+                .as_ref()
+                .filter(|k| !k.expose_secret().trim().is_empty())
+                .ok_or(BootstrapError::MissingMailConfiguration {
+                    provider: "resend",
+                    missing: "mail.resend.api_key",
+                })?;
+            Arc::new(ResendMailProvider::with_api_url(
+                settings.mail.from_address.clone(),
+                settings.mail.resend.api_url.clone(),
+                api_key.clone(),
+            )?)
         }
         ConfigMailProvider::Ses => {
-            Arc::new(ConsoleMailProvider::new(settings.mail.from_address.clone()))
+            return Err(Box::new(BootstrapError::UnsupportedMailProvider {
+                provider: "ses",
+                reason: "Amazon SES adapter is not implemented; configure 'smtp' or 'resend'",
+            }));
         }
     };
 
     let google_oauth: Arc<dyn OAuthProviderPort> = if settings.oauth.google.enabled {
-        if let (Some(client_id), Some(client_secret), Some(redirect_uri)) = (
-            &settings.oauth.google.client_id,
-            &settings.oauth.google.client_secret,
-            &settings.oauth.google.redirect_uri,
-        ) {
-            Arc::new(GoogleOAuthAdapter::new(
-                client_id.clone(),
-                client_secret.clone(),
-                redirect_uri.clone(),
-            )?)
-        } else {
-            Arc::new(NoopOAuthProvider::new(OAuthProvider::Google))
-        }
+        let client_id = settings
+            .oauth
+            .google
+            .client_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "google",
+                missing: "oauth.google.client_id",
+            })?;
+        let client_secret = settings
+            .oauth
+            .google
+            .client_secret
+            .as_ref()
+            .filter(|s| !s.expose_secret().trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "google",
+                missing: "oauth.google.client_secret",
+            })?;
+        let redirect_uri = settings
+            .oauth
+            .google
+            .redirect_uri
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "google",
+                missing: "oauth.google.redirect_uri",
+            })?;
+        Arc::new(GoogleOAuthAdapter::new(
+            client_id.to_owned(),
+            client_secret.clone(),
+            redirect_uri.to_owned(),
+        )?)
     } else {
         Arc::new(NoopOAuthProvider::new(OAuthProvider::Google))
     };
 
     let github_oauth: Arc<dyn OAuthProviderPort> = if settings.oauth.github.enabled {
-        if let (Some(client_id), Some(client_secret), Some(redirect_uri)) = (
-            &settings.oauth.github.client_id,
-            &settings.oauth.github.client_secret,
-            &settings.oauth.github.redirect_uri,
-        ) {
-            Arc::new(GithubOAuthAdapter::new(
-                client_id.clone(),
-                client_secret.clone(),
-                redirect_uri.clone(),
-            )?)
-        } else {
-            Arc::new(NoopOAuthProvider::new(OAuthProvider::GitHub))
-        }
+        let client_id = settings
+            .oauth
+            .github
+            .client_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "github",
+                missing: "oauth.github.client_id",
+            })?;
+        let client_secret = settings
+            .oauth
+            .github
+            .client_secret
+            .as_ref()
+            .filter(|s| !s.expose_secret().trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "github",
+                missing: "oauth.github.client_secret",
+            })?;
+        let redirect_uri = settings
+            .oauth
+            .github
+            .redirect_uri
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "github",
+                missing: "oauth.github.redirect_uri",
+            })?;
+        Arc::new(GithubOAuthAdapter::new(
+            client_id.to_owned(),
+            client_secret.clone(),
+            redirect_uri.to_owned(),
+        )?)
     } else {
         Arc::new(NoopOAuthProvider::new(OAuthProvider::GitHub))
     };
 
-    let webauthn_service: Arc<dyn WebAuthnService> = Arc::new(WebauthnRsAdapter::new(
+    let apple_oauth: Option<Arc<dyn OAuthProviderPort>> = if settings.oauth.apple.enabled {
+        let client_id = settings
+            .oauth
+            .apple
+            .client_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "apple",
+                missing: "oauth.apple.client_id",
+            })?;
+        let team_id = settings
+            .oauth
+            .apple
+            .team_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "apple",
+                missing: "oauth.apple.team_id",
+            })?;
+        let key_id = settings
+            .oauth
+            .apple
+            .key_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "apple",
+                missing: "oauth.apple.key_id",
+            })?;
+        let private_key_pem = settings
+            .oauth
+            .apple
+            .normalized_private_key_pem()
+            .filter(|s| !s.expose_secret().trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "apple",
+                missing: "oauth.apple.private_key_pem",
+            })?;
+        let redirect_uri = settings
+            .oauth
+            .apple
+            .redirect_uri
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(BootstrapError::MissingOAuthConfiguration {
+                provider: "apple",
+                missing: "oauth.apple.redirect_uri",
+            })?;
+        Some(Arc::new(AppleOAuthAdapter::new(
+            client_id.to_owned(),
+            team_id.to_owned(),
+            key_id.to_owned(),
+            &private_key_pem,
+            redirect_uri.to_owned(),
+        )?))
+    } else {
+        Some(Arc::new(NoopOAuthProvider::new(OAuthProvider::Apple)))
+    };
+
+    let webauthn_origins = settings.webauthn.effective_origins();
+    let webauthn_service: Arc<dyn WebAuthnService> = Arc::new(WebauthnRsAdapter::new_with_origins(
         &settings.webauthn.rp_id,
-        &settings.webauthn.rp_origin,
+        &webauthn_origins,
     )?);
 
     // 6. Asynchronous Event Bus & Background Worker
@@ -185,12 +346,19 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
     let event_bus = event_bus
         .with_audit_outbox(audit_outbox.clone())
         .with_unit_of_work(Arc::new(PostgresUnitOfWork::new(pg_pool.clone())));
+    let mail_templates = MailTemplateEngine::new(
+        settings.mail.app_name.clone(),
+        settings.mail.support_email.clone(),
+        &settings.mail.default_locale,
+        settings.mail.template_dir.as_ref().map(PathBuf::from),
+    );
     let event_worker = EventWorker::new(
         event_rx,
         mail_provider.clone(),
         audit_repo.clone(),
         settings.server.public_base_url.clone(),
     )
+    .with_templates(mail_templates)
     .with_audit_outbox(
         audit_outbox,
         event_bus.audit_outbox_wake(),
@@ -198,7 +366,7 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
         Duration::from_millis(settings.workers.audit_outbox_poll_ms),
     );
 
-    let state = AppState::with_ports(
+    let state = AppState::with_all_ports(
         settings,
         user_repo,
         session_repo,
@@ -215,6 +383,7 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
         mail_provider,
         google_oauth,
         github_oauth,
+        apple_oauth,
         webauthn_service,
         event_bus,
         pg_pool,

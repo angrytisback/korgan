@@ -1,7 +1,10 @@
 //! Database row conversions and PostgreSQL custom type mappings.
 
+use std::borrow::Cow;
+
 use chrono::{DateTime, Utc};
 use ipnetwork::IpNetwork;
+use smallvec::SmallVec;
 use uuid::Uuid;
 
 use crate::domain::entities::{
@@ -166,6 +169,7 @@ pub struct SessionRow {
     pub revoked_at: Option<DateTime<Utc>>,
     pub revoke_reason: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub amr: Vec<String>,
 }
 
 impl TryFrom<SessionRow> for Session {
@@ -181,6 +185,20 @@ impl TryFrom<SessionRow> for Session {
         let token_family_id = TokenFamilyId::from_uuid(row.token_family_id)
             .map_err(|e| PortError::database(format!("invalid token family ID in session: {e}")))?;
 
+        let amr: SmallVec<[Cow<'static, str>; 2]> = row
+            .amr
+            .into_iter()
+            .map(|m| match m.as_str() {
+                "pwd" => Cow::Borrowed("pwd"),
+                "mfa" => Cow::Borrowed("mfa"),
+                "passkey" => Cow::Borrowed("passkey"),
+                "oauth" => Cow::Borrowed("oauth"),
+                "otp" => Cow::Borrowed("otp"),
+                "hwk" => Cow::Borrowed("hwk"),
+                _ => Cow::Owned(m),
+            })
+            .collect();
+
         Ok(Session {
             id,
             user_id,
@@ -195,7 +213,7 @@ impl TryFrom<SessionRow> for Session {
             revoked_at: row.revoked_at,
             revoke_reason: row.revoke_reason,
             created_at: row.created_at,
-            amr: Default::default(),
+            amr,
         })
     }
 }

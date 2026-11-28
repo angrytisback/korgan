@@ -3,5 +3,5 @@
 pub mod auth;
 pub mod metadata;
 
-pub use auth::{AdminUser, AuthUser, StepUpUser};
+pub use auth::{AdminUser, AuthUser, PendingDeletionAuthUser, StepUpUser};
 pub use metadata::{ClientMetadata, ClientType};
