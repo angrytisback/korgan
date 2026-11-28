@@ -26,3 +26,9 @@ description = "Static WebAuthn authenticatorData blob from a recorded test vecto
 regexes = [
   '''SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MBAAAAeQ''',
 ]
+
+[[allowlists]]
+description = "PEM boundary string literals in src/adapters/outbound/oauth/apple.rs (decode_pkcs8_pem parser, not a private key)."
+regexes = [
+  '''-----BEGIN PRIVATE KEY-----"\s*\{\s*inside = true;\s*continue;\s*\}\s*if trimmed == "-----END PRIVATE KEY-----''',
+]
