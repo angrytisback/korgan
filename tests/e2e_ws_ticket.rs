@@ -977,6 +977,85 @@ async fn test_ws_ticket_issuance_and_single_use_verification_lifecycle() -> Test
 }
 
 #[tokio::test]
+async fn test_ws_ticket_is_rejected_after_its_session_is_revoked() -> TestResult {
+    let ctx = setup_test_context().await?;
+
+    let user_id = UserId::new();
+    let hasher = Argon2PasswordHasher::new(1024, 1, 1)?;
+    let hash = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+    let mut user = User::new(EmailAddress::parse("wsrevoke@example.com")?, None, hash);
+    user.id = user_id;
+    user.status = AccountStatus::Active;
+    ctx.user_repo.create(&user).await?;
+
+    let session = Session::new(
+        user_id,
+        "ws_revoke_refresh_hash".to_string(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        None,
+        None,
+        chrono::Duration::days(1),
+    );
+    let session_id = session.id;
+    ctx.session_repo.create(&session).await?;
+
+    let now = Utc::now().timestamp();
+    let access_token = ctx.token_signer.sign_access_token(&AccessTokenClaims {
+        sub: user_id,
+        sid: session_id,
+        iss: std::borrow::Cow::Borrowed("http://localhost:8080"),
+        aud: std::borrow::Cow::Borrowed("korgan"),
+        exp: now + 3600,
+        iat: now,
+        jti: uuid::Uuid::now_v7().to_string(),
+        auth_time: now,
+        amr: smallvec::smallvec![std::borrow::Cow::Borrowed("pwd")],
+    })?;
+
+    let issue_resp: Response = ctx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/ws-ticket")
+                .header(AUTHORIZATION, format!("Bearer {access_token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(issue_resp.status(), StatusCode::OK);
+    let issued: Value =
+        serde_json::from_slice(&to_bytes(issue_resp.into_body(), usize::MAX).await?)?;
+    let ticket = issued["ticket"].as_str().ok_or("ticket must be a string")?;
+
+    // The session is revoked in the database only (no Redis blacklist entry): the
+    // verify path must still notice it by consulting the session repository.
+    ctx.session_repo
+        .revoke_all_user_sessions(&user_id, None, "test")
+        .await?;
+
+    let verify_resp: Response = ctx
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/ws-ticket/verify")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(format!(r#"{{"ticket":"{ticket}"}}"#)))?,
+        )
+        .await?;
+    assert_eq!(
+        verify_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "a ticket for a revoked session must not be honoured"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_issue_and_verify_ws_ticket_use_cases_unit() -> TestResult {
     let ctx = setup_test_context().await?;
     let issue_uc = IssueWsTicketUseCase::new(ctx.token_store.clone());

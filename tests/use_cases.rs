@@ -1376,7 +1376,7 @@ async fn test_mfa_setup_enable_and_verify_login() -> TestResult {
         .await?;
 
     let ticket = match login_res {
-        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket,
+        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket.clone(),
         other => return Err(format!("expected MfaRequired, got {other:?}").into()),
     };
 
@@ -1977,7 +1977,7 @@ async fn test_totp_replay_prevention_and_ticket_single_use() -> TestResult {
         .await?;
 
     let ticket_1 = match login_res {
-        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket,
+        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket.clone(),
         other => return Err(format!("expected MfaRequired, got {other:?}").into()),
     };
 
@@ -2024,7 +2024,7 @@ async fn test_totp_replay_prevention_and_ticket_single_use() -> TestResult {
         })
         .await?;
     let ticket_2 = match login_res2 {
-        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket,
+        LoginOutcome::MfaRequired(challenge) => challenge.mfa_ticket.clone(),
         other => return Err(format!("expected MfaRequired, got {other:?}").into()),
     };
 
@@ -2248,7 +2248,7 @@ async fn test_totp_concurrent_replay_race_condition() -> TestResult {
         .await?;
 
     let ticket_1 = match login1 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2264,7 +2264,7 @@ async fn test_totp_concurrent_replay_race_condition() -> TestResult {
         .await?;
 
     let ticket_2 = match login2 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2409,7 +2409,7 @@ async fn test_backup_code_concurrent_consumption_race_condition() -> TestResult 
         })
         .await?;
     let ticket_1 = match login1 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2424,7 +2424,7 @@ async fn test_backup_code_concurrent_consumption_race_condition() -> TestResult 
         })
         .await?;
     let ticket_2 = match login2 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2728,7 +2728,7 @@ async fn test_mfa_verify_brute_force_lockout_and_login_does_not_reset_attempts()
         })
         .await?;
     let ticket1 = match l1 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2771,7 +2771,7 @@ async fn test_mfa_verify_brute_force_lockout_and_login_does_not_reset_attempts()
         })
         .await?;
     let ticket2 = match l2 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 
@@ -2815,7 +2815,7 @@ async fn test_mfa_verify_brute_force_lockout_and_login_does_not_reset_attempts()
         })
         .await?;
     let ticket3 = match l3 {
-        LoginOutcome::MfaRequired(c) => c.mfa_ticket,
+        LoginOutcome::MfaRequired(c) => c.mfa_ticket.clone(),
         _ => return Err("expected MfaRequired".into()),
     };
 

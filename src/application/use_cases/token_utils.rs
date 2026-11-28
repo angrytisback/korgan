@@ -7,6 +7,7 @@ use std::time::Duration;
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use rand::{Rng, RngExt};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use crate::application::error::AppError;
 use crate::application::use_cases::shielded;
@@ -92,6 +93,7 @@ pub fn generate_opaque_token() -> (String, String) {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     let raw = BASE64_URL_SAFE_NO_PAD.encode(bytes);
+    bytes.zeroize();
     let hash = hash_token(&raw);
     (raw, hash)
 }

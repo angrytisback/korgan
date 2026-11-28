@@ -312,14 +312,14 @@ impl OAuthCallbackUseCase {
             refresh_token_hash,
             cmd.ip_address,
             cmd.user_agent.clone(),
-            cmd.device_name,
+            cmd.device_name.clone(),
             chrono_refresh_ttl,
         )
         .with_amr(smallvec![Cow::Borrowed("oauth")]);
         let audit = AuditLog::new(
             Some(user_id),
             Some(cmd.ip_address),
-            cmd.user_agent,
+            cmd.user_agent.clone(),
             cmd.request_id,
             audit_events::LOGIN_SUCCESS,
             AuditEventStatus::Success,

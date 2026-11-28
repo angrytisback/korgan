@@ -1,4 +1,4 @@
-//! PostgreSQL implementation of [`AuditLogRepository`] with compile-time verified queries.
+//! PostgreSQL implementation of [`AuditLogRepository`] and durable [`AuditOutbox`].
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -413,21 +413,23 @@ impl AuditOutbox for PostgresAuditLogRepository {
             chained_entries.push(entry);
         }
 
-        if !chained_entries.is_empty() {
+        // Chunk inserts into batches of at most 1,000 rows (11,000 bind parameters)
+        // so large drain limits never exceed PostgreSQL's 65,535 bind-parameter ceiling.
+        for chunk in chained_entries.chunks(1_000) {
             let mut query_builder: QueryBuilder<sqlx::Postgres> = QueryBuilder::new(
                 "INSERT INTO audit_logs (id, user_id, actor_ip, user_agent, request_id, event_type, event_status, metadata, prev_hash, entry_hash, created_at) ",
             );
-            query_builder.push_values(chained_entries, |mut b, entry| {
+            query_builder.push_values(chunk, |mut b, entry| {
                 b.push_bind(entry.id.to_uuid())
                     .push_bind(entry.user_id.as_ref().map(|u| u.to_uuid()))
                     .push_bind(entry.actor_ip.map(IpNetwork::from))
-                    .push_bind(entry.user_agent)
+                    .push_bind(entry.user_agent.as_deref())
                     .push_bind(entry.request_id.to_uuid())
-                    .push_bind(entry.event_type)
+                    .push_bind(&entry.event_type)
                     .push_bind(entry.event_status.as_str())
-                    .push_bind(entry.metadata)
-                    .push_bind(entry.prev_hash)
-                    .push_bind(entry.entry_hash)
+                    .push_bind(&entry.metadata)
+                    .push_bind(entry.prev_hash.as_deref())
+                    .push_bind(entry.entry_hash.as_deref())
                     .push_bind(entry.created_at);
             });
 

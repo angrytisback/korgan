@@ -967,3 +967,75 @@ async fn two_replicas_drain_one_outbox_without_loss_duplication_or_chain_forks()
 
     db.drop_db().await
 }
+
+/// Regression for the READ COMMITTED snapshot race between `rotate_atomic` and
+/// `revoke_all_user_sessions`: a rotation that already locked the old row and
+/// inserted its successor must not survive a concurrent "log out everywhere".
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn revoke_all_also_revokes_a_successor_inserted_by_an_in_flight_rotation() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let sessions = PostgresSessionRepository::new(db.pool.clone());
+
+    let mut user = new_user(77)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+
+    let old = Session::new(
+        user.id,
+        "old-hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        None,
+        None,
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&old).await?;
+
+    // Emulate an in-flight rotation: old row locked + successor inserted, uncommitted.
+    let mut rotation = db.pool.begin().await?;
+    sqlx::query("UPDATE sessions SET is_replaced = true WHERE id = $1")
+        .bind(old.id.to_uuid())
+        .execute(&mut *rotation)
+        .await?;
+    sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_family_id, refresh_token_hash, ip_address, \
+         is_replaced, last_active_at, expires_at, created_at, amr) \
+         SELECT $2, user_id, token_family_id, 'successor-hash', ip_address, false, \
+                last_active_at, expires_at, NOW(), amr FROM sessions WHERE id = $1",
+    )
+    .bind(old.id.to_uuid())
+    .bind(Uuid::now_v7())
+    .execute(&mut *rotation)
+    .await?;
+
+    // Concurrent "log out everywhere" blocks on the locked old row.
+    let revoker_pool = db.pool.clone();
+    let user_id = user.id;
+    let revoke = tokio::spawn(async move {
+        PostgresSessionRepository::new(revoker_pool)
+            .revoke_all_user_sessions(&user_id, None, "race-test")
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !revoke.is_finished(),
+        "revocation should be waiting on the rotation's row lock"
+    );
+    rotation.commit().await?;
+    revoke.await??;
+
+    let still_active: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sessions WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user.id.to_uuid())
+    .fetch_one(&db.pool)
+    .await?;
+    assert_eq!(
+        still_active, 0,
+        "a rotation successor survived revoke_all_user_sessions"
+    );
+
+    db.drop_db().await
+}

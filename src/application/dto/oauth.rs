@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::domain::entities::OAuthProvider;
 use crate::domain::value_objects::RequestId;
@@ -17,7 +18,7 @@ pub struct OAuthUrlResult {
 }
 
 /// Command to process an external `OAuth2` identity provider callback.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OAuthCallbackCommand {
     /// Target identity provider.
     pub provider: OAuthProvider,
@@ -35,4 +36,29 @@ pub struct OAuthCallbackCommand {
     pub device_name: Option<String>,
     /// Correlation request identifier.
     pub request_id: RequestId,
+}
+
+impl std::fmt::Debug for OAuthCallbackCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthCallbackCommand")
+            .field("provider", &self.provider)
+            .field("code", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .field("cookie_state", &"[REDACTED]")
+            .field("ip_address", &self.ip_address)
+            .field("user_agent", &self.user_agent)
+            .field("device_name", &self.device_name)
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+impl Drop for OAuthCallbackCommand {
+    fn drop(&mut self) {
+        self.code.zeroize();
+        self.state.zeroize();
+        if let Some(ref mut cs) = self.cookie_state {
+            cs.zeroize();
+        }
+    }
 }

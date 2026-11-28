@@ -129,12 +129,17 @@ pub(crate) fn resolve_client_ip(
     peer_ip: Option<IpAddr>,
     settings: &crate::config::Settings,
 ) -> IpAddr {
+    // IPv4-mapped IPv6 (`::ffff:a.b.c.d`) must compare equal to its IPv4 form,
+    // otherwise a v4 CIDR silently never matches a dual-stack listener's peer.
+    let peer_ip = peer_ip.map(|ip| ip.to_canonical());
     let cidrs = settings.server.parsed_trusted_proxy_cidrs();
+    let is_trusted_hop = |ip: IpAddr| cidrs.iter().any(|net| net.contains(ip));
     let peer_trusted = if cidrs.is_empty() {
         true
     } else {
-        peer_ip.is_some_and(|ip| cidrs.iter().any(|net| net.contains(ip)))
+        peer_ip.is_some_and(is_trusted_hop)
     };
+    let fallback = peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
 
     if peer_trusted {
         if let Some(ref header_name) = settings.server.trusted_proxy_header {
@@ -144,9 +149,9 @@ pub(crate) fn resolve_client_ip(
                 && let Ok(s) = val.to_str()
             {
                 let parsed = if trimmed.eq_ignore_ascii_case("x-forwarded-for") {
-                    s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
+                    client_from_forwarded_chain(s, &is_trusted_hop)
                 } else {
-                    s.trim().parse::<IpAddr>().ok()
+                    s.trim().parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
                 };
                 if let Some(ip) = parsed {
                     return ip;
@@ -155,7 +160,7 @@ pub(crate) fn resolve_client_ip(
         } else if settings.rate_limit.trust_proxy_headers {
             if let Some(forwarded) = headers.get("x-forwarded-for")
                 && let Ok(s) = forwarded.to_str()
-                && let Some(ip) = s.rsplit(',').find_map(|p| p.trim().parse::<IpAddr>().ok())
+                && let Some(ip) = client_from_forwarded_chain(s, &is_trusted_hop)
             {
                 return ip;
             }
@@ -164,12 +169,34 @@ pub(crate) fn resolve_client_ip(
                 && let Ok(s) = real_ip.to_str()
                 && let Ok(ip) = s.trim().parse::<IpAddr>()
             {
-                return ip;
+                return ip.to_canonical();
             }
         }
     }
 
-    peer_ip.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    fallback
+}
+
+/// Resolves the client address from an `X-Forwarded-For` chain.
+///
+/// The chain is walked right-to-left (the rightmost entry was appended by the
+/// proxy closest to us). Entries that belong to a trusted proxy are skipped;
+/// the first untrusted entry is the client. A malformed entry ends the walk with
+/// `None` so the caller falls back to the socket peer rather than letting an
+/// attacker-controlled, unparsable prefix steer the choice.
+fn client_from_forwarded_chain(
+    value: &str,
+    is_trusted_hop: &dyn Fn(IpAddr) -> bool,
+) -> Option<IpAddr> {
+    let mut leftmost = None;
+    for part in value.rsplit(',') {
+        let ip = part.trim().parse::<IpAddr>().ok()?.to_canonical();
+        if !is_trusted_hop(ip) {
+            return Some(ip);
+        }
+        leftmost = Some(ip);
+    }
+    leftmost
 }
 
 #[cfg(test)]
@@ -179,6 +206,57 @@ mod tests {
     #[test]
     fn client_metadata_size_is_88_bytes() {
         assert_eq!(std::mem::size_of::<ClientMetadata>(), 88);
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    fn private_10(ip: IpAddr) -> bool {
+        matches!(ip, IpAddr::V4(v4) if v4.octets().first() == Some(&10))
+    }
+
+    #[test]
+    fn forwarded_chain_returns_rightmost_untrusted_hop() {
+        // client, CDN edge (public, untrusted here), internal LB (10.x trusted)
+        let got = client_from_forwarded_chain("203.0.113.9, 198.51.100.7, 10.0.0.2", &private_10);
+        assert_eq!(got, Some(ip("198.51.100.7")));
+    }
+
+    #[test]
+    fn forwarded_chain_skips_multiple_trusted_hops() {
+        let got = client_from_forwarded_chain("203.0.113.9, 10.0.0.5, 10.0.0.2", &private_10);
+        assert_eq!(got, Some(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn forwarded_chain_ignores_spoofed_left_prefix() {
+        let got = client_from_forwarded_chain("1.1.1.1, 203.0.113.9, 10.0.0.2", &private_10);
+        assert_eq!(got, Some(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn forwarded_chain_malformed_entry_yields_none() {
+        assert_eq!(
+            client_from_forwarded_chain("203.0.113.9, not-an-ip", &private_10),
+            None
+        );
+        assert_eq!(client_from_forwarded_chain("", &private_10), None);
+    }
+
+    #[test]
+    fn forwarded_chain_canonicalises_ipv4_mapped() {
+        let got = client_from_forwarded_chain("::ffff:10.0.0.2, ::ffff:203.0.113.9", &private_10);
+        assert_eq!(got, Some(ip("203.0.113.9")));
+        let trusted_mapped =
+            client_from_forwarded_chain("203.0.113.9, ::ffff:10.0.0.2", &private_10);
+        assert_eq!(trusted_mapped, Some(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn forwarded_chain_all_trusted_returns_leftmost() {
+        let got = client_from_forwarded_chain("10.0.0.9, 10.0.0.2", &private_10);
+        assert_eq!(got, Some(ip("10.0.0.9")));
     }
 
     #[test]

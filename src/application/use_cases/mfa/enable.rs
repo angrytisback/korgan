@@ -1,5 +1,6 @@
 //! TOTP activation and backup code generation use case.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -8,19 +9,23 @@ use zeroize::Zeroizing;
 
 use crate::application::dto::{EnableTotpCommand, TotpEnabledResult};
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::{generate_backup_codes, open_pending_totp_secret};
+use crate::application::use_cases::token_utils::{
+    SESSION_BLACKLIST_TTL, blacklist_sessions, generate_backup_codes, open_pending_totp_secret,
+};
 use crate::application::workers::EventBus;
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog, UserMfa};
 use crate::domain::errors::FieldViolation;
+use crate::domain::value_objects::SessionId;
 use crate::ports::cache::TokenStore;
-use crate::ports::repositories::UserRepository;
+use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{SecretCipher, TotpService};
 
 /// Coordinates finalizing TOTP MFA enrollment.
 #[derive(Clone)]
 pub struct EnableTotpUseCase {
     user_repo: Arc<dyn UserRepository>,
+    session_repo: Option<Arc<dyn SessionRepository>>,
     totp_service: Arc<dyn TotpService>,
     secret_cipher: Arc<dyn SecretCipher>,
     token_store: Arc<dyn TokenStore>,
@@ -45,11 +50,20 @@ impl EnableTotpUseCase {
     ) -> Self {
         Self {
             user_repo,
+            session_repo: None,
             totp_service,
             secret_cipher,
             token_store,
             event_bus,
         }
+    }
+
+    /// Attaches [`SessionRepository`] so enabling MFA atomically revokes all pre-existing
+    /// password-only sessions on other devices and upgrades the caller's session `amr` to `"mfa"`.
+    #[must_use]
+    pub fn with_session_repo(mut self, session_repo: Arc<dyn SessionRepository>) -> Self {
+        self.session_repo = Some(session_repo);
+        self
     }
 
     /// Verifies the first 6-digit TOTP code, encrypts secret at rest with AES-256-GCM,
@@ -60,6 +74,21 @@ impl EnableTotpUseCase {
     /// Returns [`AppError::TokenExpired`] if setup was not initiated or timed out,
     /// [`AppError::Validation`] if code does not match, or [`AppError::Unauthenticated`].
     pub async fn execute(&self, cmd: EnableTotpCommand) -> Result<TotpEnabledResult, AppError> {
+        self.execute_for_session(cmd, None).await
+    }
+
+    /// Same as [`Self::execute`], additionally exempting `current_session_id` while
+    /// revoking all other active sessions and upgrading `current_session_id`'s `amr`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::TokenExpired`], [`AppError::Validation`], [`AppError::Conflict`],
+    /// or [`AppError::Unauthenticated`].
+    pub async fn execute_for_session(
+        &self,
+        cmd: EnableTotpCommand,
+        current_session_id: Option<SessionId>,
+    ) -> Result<TotpEnabledResult, AppError> {
         cmd.validate()?;
 
         // Never overwrite an already verified factor (see `SetupTotpUseCase`).
@@ -116,15 +145,18 @@ impl EnableTotpUseCase {
         let audit = AuditLog::new(
             Some(cmd.user_id),
             cmd.ip_address,
-            cmd.user_agent,
+            cmd.user_agent.clone(),
             cmd.request_id,
             audit_events::MFA_ENABLED,
             AuditEventStatus::Success,
             serde_json::json!({ "mfa_type": "totp" }),
         );
 
-        // Enabling MFA and its audit entry commit together.
-        self.event_bus
+        // Enabling MFA, revoking weaker pre-MFA sessions on other devices, upgrading
+        // the caller's session `amr`, and writing the audit entry commit together.
+        let user_id = cmd.user_id;
+        let revoked_ids = self
+            .event_bus
             .audited(
                 async {
                     self.user_repo.enable_mfa(&mfa).await.map_err(|e| match e {
@@ -133,11 +165,40 @@ impl EnableTotpUseCase {
                         }
                         other => AppError::from(other),
                     })?;
-                    Ok::<(), AppError>(())
+
+                    let mut revoked = Vec::new();
+                    if let Some(ref session_repo) = self.session_repo {
+                        revoked = session_repo
+                            .revoke_all_user_sessions(
+                                &user_id,
+                                current_session_id.as_ref(),
+                                "mfa_enabled",
+                            )
+                            .await?;
+
+                        if let Some(ref curr_sid) = current_session_id
+                            && let Some(mut session) = session_repo.find_by_id(curr_sid).await?
+                            && !session.amr.iter().any(|m| m.as_ref() == "mfa")
+                        {
+                            session.amr.push(Cow::Borrowed("mfa"));
+                            session_repo.update(&session).await?;
+                        }
+                    }
+
+                    Ok::<Vec<SessionId>, AppError>(revoked)
                 },
                 audit,
             )
             .await?;
+
+        if !revoked_ids.is_empty() {
+            blacklist_sessions(
+                self.token_store.clone(),
+                &revoked_ids,
+                SESSION_BLACKLIST_TTL,
+            )
+            .await?;
+        }
 
         Ok(TotpEnabledResult {
             backup_codes: plaintexts,

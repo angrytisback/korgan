@@ -146,7 +146,7 @@ impl ResetPasswordUseCase {
         let audit = AuditLog::new(
             Some(user.id),
             cmd.ip_address,
-            cmd.user_agent,
+            cmd.user_agent.clone(),
             cmd.request_id,
             audit_events::PASSWORD_RESET,
             AuditEventStatus::Success,

@@ -3,7 +3,12 @@
 use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::adapters::outbound::http_client::{
+    MAX_OUTBOUND_RESPONSE_BYTES, create_hardened_client, is_https_url, read_response_body_limited,
+    sanitize_upstream_error_body,
+};
 use crate::domain::entities::OAuthProvider;
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
@@ -36,7 +41,7 @@ impl std::fmt::Debug for GithubOAuthAdapter {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct GithubTokenResponse {
     access_token: String,
 }
@@ -101,11 +106,10 @@ impl GithubOAuthAdapter {
         let user_url_str = user_url.into();
         let emails_url_str = emails_url.into();
 
-        let allow_http = !token_url_str.starts_with("https://")
-            || !user_url_str.starts_with("https://")
-            || !emails_url_str.starts_with("https://");
-        let client =
-            crate::adapters::outbound::http_client::create_hardened_client("github", allow_http)?;
+        let allow_http = !is_https_url(&token_url_str)
+            || !is_https_url(&user_url_str)
+            || !is_https_url(&emails_url_str);
+        let client = create_hardened_client("github", allow_http)?;
 
         Ok(Self {
             client,
@@ -167,15 +171,12 @@ impl OAuthProviderPort for GithubOAuthAdapter {
             })?;
 
         let status = res.status();
-        let body_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "github",
-            res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let body_bytes = Zeroizing::new(
+            read_response_body_limited("github", res, MAX_OUTBOUND_RESPONSE_BYTES).await?,
+        );
 
         if !status.is_success() {
-            let body_str = String::from_utf8_lossy(&body_bytes);
+            let body_str = sanitize_upstream_error_body(&body_bytes);
             return Err(PortError::external_service(
                 "github",
                 format!("token exchange error ({status}): {body_str}"),
@@ -190,6 +191,7 @@ impl OAuthProviderPort for GithubOAuthAdapter {
                 Some(Box::new(e)),
             )
         })?;
+        drop(body_bytes);
 
         let user_res = self
             .client
@@ -208,15 +210,11 @@ impl OAuthProviderPort for GithubOAuthAdapter {
             })?;
 
         let user_status = user_res.status();
-        let user_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "github",
-            user_res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let user_bytes =
+            read_response_body_limited("github", user_res, MAX_OUTBOUND_RESPONSE_BYTES).await?;
 
         if !user_status.is_success() {
-            let body_str = String::from_utf8_lossy(&user_bytes);
+            let body_str = sanitize_upstream_error_body(&user_bytes);
             return Err(PortError::external_service(
                 "github",
                 format!("user fetch error ({user_status}): {body_str}"),
@@ -248,17 +246,14 @@ impl OAuthProviderPort for GithubOAuthAdapter {
                     Some(Box::new(e)),
                 )
             })?;
+        drop(token_data);
 
         let emails_status = emails_res.status();
-        let emails_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "github",
-            emails_res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let emails_bytes =
+            read_response_body_limited("github", emails_res, MAX_OUTBOUND_RESPONSE_BYTES).await?;
 
         if !emails_status.is_success() {
-            let body_str = String::from_utf8_lossy(&emails_bytes);
+            let body_str = sanitize_upstream_error_body(&emails_bytes);
             return Err(PortError::external_service(
                 "github",
                 format!("emails fetch error ({emails_status}): {body_str}"),

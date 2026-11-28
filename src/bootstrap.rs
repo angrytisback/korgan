@@ -149,7 +149,11 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
 
     // 5. External Services (HIBP & Mail & OAuth) — strictly fail-closed, zero silent fallbacks
     let hibp_client: Arc<dyn HibpClient> = if settings.hibp.enabled {
-        Arc::new(ReqwestHibpClient::new(settings.hibp.api_url.clone())?)
+        Arc::new(ReqwestHibpClient::with_options(
+            settings.hibp.api_url.clone(),
+            Duration::from_secs(settings.hibp.timeout_secs),
+            settings.hibp.fail_open,
+        )?)
     } else {
         Arc::new(NoopHibpClient)
     };
@@ -359,6 +363,10 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
         settings.server.public_base_url.clone(),
     )
     .with_templates(mail_templates)
+    .with_mail_ttls(
+        settings.auth.email_verification_ttl_secs,
+        settings.auth.password_reset_ttl_secs,
+    )
     .with_audit_outbox(
         audit_outbox,
         event_bus.audit_outbox_wake(),

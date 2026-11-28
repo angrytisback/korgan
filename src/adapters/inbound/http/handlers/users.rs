@@ -373,7 +373,7 @@ pub async fn cancel_deletion(
 )]
 pub async fn export_data(
     State(state): State<AppState>,
-    auth_user: AuthUser,
+    auth_user: StepUpUser,
     metadata: ClientMetadata,
 ) -> Result<Json<UserDataExportResponse>, ApiError> {
     let cmd = ExportUserDataCommand {

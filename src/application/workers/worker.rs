@@ -26,6 +26,8 @@ pub struct EventWorker {
     audit_repo: Arc<dyn AuditLogRepository>,
     base_url: String,
     templates: MailTemplateEngine,
+    verification_ttl_secs: u64,
+    password_reset_ttl_secs: u64,
     outbox: Option<OutboxDrain>,
 }
 
@@ -79,6 +81,8 @@ impl EventWorker {
             audit_repo,
             base_url,
             templates: MailTemplateEngine::default(),
+            verification_ttl_secs: 86_400,
+            password_reset_ttl_secs: 3_600,
             outbox: None,
         }
     }
@@ -87,6 +91,18 @@ impl EventWorker {
     #[must_use]
     pub fn with_templates(mut self, templates: MailTemplateEngine) -> Self {
         self.templates = templates;
+        self
+    }
+
+    /// Configures token expiry durations (in seconds) displayed in transactional e-mails.
+    #[must_use]
+    pub const fn with_mail_ttls(
+        mut self,
+        verification_ttl_secs: u64,
+        password_reset_ttl_secs: u64,
+    ) -> Self {
+        self.verification_ttl_secs = verification_ttl_secs;
+        self.password_reset_ttl_secs = password_reset_ttl_secs;
         self
     }
 
@@ -282,12 +298,19 @@ impl EventWorker {
     /// Renders e-mail events; returns `None` for non-mail events.
     fn render_mail(&self, event: &AppEvent) -> Option<OutboundMail> {
         let base = self.base_url.trim_end_matches('/');
+        let secs_to_hours_ceil = |secs: u64| {
+            secs.saturating_add(3_599)
+                .checked_div(3_600)
+                .unwrap_or(1)
+                .max(1)
+        };
         match event {
             AppEvent::SendVerificationEmail { to, token } => {
                 let link = format!("{base}/verify-email?token={token}");
+                let hours = secs_to_hours_ceil(self.verification_ttl_secs);
                 let rendered = self
                     .templates
-                    .render(MailTemplateKind::Verification, &link, 24);
+                    .render(MailTemplateKind::Verification, &link, hours);
                 Some(OutboundMail {
                     to: to.clone(),
                     subject: rendered.subject,
@@ -298,9 +321,10 @@ impl EventWorker {
             }
             AppEvent::SendPasswordResetEmail { to, token } => {
                 let link = format!("{base}/reset-password?token={token}");
+                let hours = secs_to_hours_ceil(self.password_reset_ttl_secs);
                 let rendered = self
                     .templates
-                    .render(MailTemplateKind::PasswordReset, &link, 1);
+                    .render(MailTemplateKind::PasswordReset, &link, hours);
                 Some(OutboundMail {
                     to: to.clone(),
                     subject: rendered.subject,
@@ -449,50 +473,66 @@ impl RetentionGcWorker {
             Ok(due_users) => {
                 let mut purged_count: u64 = 0;
                 for user_id in due_users {
+                    // Atomically verify eligibility (`status = 'pending_deletion' AND deletion_scheduled_at <= now`),
+                    // anonymize PII, and delete `sessions` FIRST so a concurrent `cancel_deletion`
+                    // can never lose its active sessions (eliminates TOCTOU race).
+                    let mut session_ids_to_blacklist =
+                        match self.user_repo.anonymize_and_purge_user(&user_id, now).await {
+                            Ok(Some(purged_sessions)) => {
+                                purged_count = purged_count.saturating_add(1);
+                                purged_sessions
+                            }
+                            Ok(None) => {
+                                // User cancelled deletion or was already processed concurrently.
+                                continue;
+                            }
+                            Err(e) => {
+                                error!(
+                                    error = %e,
+                                    user_id = %user_id,
+                                    "retention GC failed to anonymize/purge due user"
+                                );
+                                continue;
+                            }
+                        };
+
+                    // Also revoke in `session_repo` for adapters whose `anonymize_and_purge_user`
+                    // does not cascade-delete `sessions` directly (e.g. in-memory test adapters).
                     match self
                         .session_repo
                         .revoke_all_user_sessions(&user_id, None, "account_deleted")
                         .await
                     {
-                        Ok(revoked_ids) => {
-                            if !revoked_ids.is_empty()
-                                && let Some(ref token_store) = self.token_store
-                                && let Err(e) = blacklist_sessions(
-                                    token_store.clone(),
-                                    &revoked_ids,
-                                    SESSION_BLACKLIST_TTL,
-                                )
-                                .await
-                            {
-                                error!(
-                                    error = %e,
-                                    user_id = %user_id,
-                                    "retention GC failed to blacklist revoked sessions"
-                                );
+                        Ok(extra_revoked) => {
+                            for sid in extra_revoked {
+                                if !session_ids_to_blacklist.contains(&sid) {
+                                    session_ids_to_blacklist.push(sid);
+                                }
                             }
                         }
                         Err(e) => {
                             error!(
                                 error = %e,
                                 user_id = %user_id,
-                                "retention GC failed to revoke sessions for due user"
+                                "retention GC failed to revoke residual sessions for purged user"
                             );
-                            continue;
                         }
                     }
 
-                    match self.user_repo.anonymize_and_purge_user(&user_id, now).await {
-                        Ok(true) => {
-                            purged_count = purged_count.saturating_add(1);
-                        }
-                        Ok(false) => {}
-                        Err(e) => {
-                            error!(
-                                error = %e,
-                                user_id = %user_id,
-                                "retention GC failed to anonymize/purge due user"
-                            );
-                        }
+                    if !session_ids_to_blacklist.is_empty()
+                        && let Some(ref token_store) = self.token_store
+                        && let Err(e) = blacklist_sessions(
+                            token_store.clone(),
+                            &session_ids_to_blacklist,
+                            SESSION_BLACKLIST_TTL,
+                        )
+                        .await
+                    {
+                        error!(
+                            error = %e,
+                            user_id = %user_id,
+                            "retention GC failed to blacklist purged user sessions"
+                        );
                     }
                 }
                 if purged_count > 0 {

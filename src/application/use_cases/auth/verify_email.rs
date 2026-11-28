@@ -94,7 +94,7 @@ impl VerifyEmailUseCase {
                 AuditLog::new(
                     Some(user.id),
                     cmd.ip_address,
-                    cmd.user_agent,
+                    cmd.user_agent.clone(),
                     cmd.request_id,
                     audit_events::EMAIL_VERIFIED,
                     AuditEventStatus::Success,

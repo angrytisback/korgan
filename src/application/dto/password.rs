@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 
 use validator::Validate;
+use zeroize::Zeroize;
 
 use crate::domain::value_objects::{RequestId, SessionId, UserId};
 
@@ -60,6 +61,13 @@ impl std::fmt::Debug for ResetPasswordCommand {
     }
 }
 
+impl Drop for ResetPasswordCommand {
+    fn drop(&mut self) {
+        self.token.zeroize();
+        self.new_password.zeroize();
+    }
+}
+
 /// Command for an authenticated user to change their own password.
 #[derive(Clone, Validate)]
 pub struct ChangePasswordCommand {
@@ -102,5 +110,12 @@ impl std::fmt::Debug for ChangePasswordCommand {
             .field("user_agent", &self.user_agent)
             .field("request_id", &self.request_id)
             .finish()
+    }
+}
+
+impl Drop for ChangePasswordCommand {
+    fn drop(&mut self) {
+        self.current_password.zeroize();
+        self.new_password.zeroize();
     }
 }

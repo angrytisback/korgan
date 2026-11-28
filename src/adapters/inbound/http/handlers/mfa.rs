@@ -112,11 +112,11 @@ pub async fn setup(
         request_id: metadata.request_id,
     };
 
-    let result = state.setup_totp_use_case.execute(cmd).await?;
+    let mut result = state.setup_totp_use_case.execute(cmd).await?;
 
     Ok(Json(TotpSetupResponse {
-        secret: result.secret,
-        qr_code_svg: result.qr_code_svg,
+        secret: std::mem::take(&mut result.secret),
+        qr_code_svg: std::mem::take(&mut result.qr_code_svg),
     }))
 }
 
@@ -155,10 +155,13 @@ pub async fn enable(
         request_id: metadata.request_id,
     };
 
-    let result = state.enable_totp_use_case.execute(cmd).await?;
+    let mut result = state
+        .enable_totp_use_case
+        .execute_for_session(cmd, Some(auth_user.session_id))
+        .await?;
 
     Ok(Json(TotpEnabledResponse {
-        backup_codes: result.backup_codes,
+        backup_codes: std::mem::take(&mut result.backup_codes),
     }))
 }
 
@@ -198,7 +201,10 @@ pub async fn disable(
         request_id: metadata.request_id,
     };
 
-    state.disable_totp_use_case.execute(cmd).await?;
+    state
+        .disable_totp_use_case
+        .execute_for_session(cmd, Some(auth_user.session_id))
+        .await?;
 
     Ok(Json(MessageResponse::new(
         "Multi-Factor Authentication has been successfully disabled.",

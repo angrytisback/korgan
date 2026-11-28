@@ -1,4 +1,4 @@
-//! PostgreSQL implementation of [`SessionRepository`] with compile-time verified queries.
+//! PostgreSQL implementation of [`SessionRepository`].
 
 use async_trait::async_trait;
 use ipnetwork::IpNetwork;
@@ -238,22 +238,25 @@ impl SessionRepository for PostgresSessionRepository {
     async fn update(&self, session: &Session) -> Result<(), PortError> {
         let mut conn = self.conn().await?;
         let session_id = session.id.to_uuid();
+        let amr: Vec<String> = session.amr.iter().map(|m| m.as_ref().to_owned()).collect();
 
-        sqlx::query!(
+        sqlx::query(
             r#"
             UPDATE sessions SET
                 is_replaced = $2,
                 last_active_at = $3,
                 revoked_at = $4,
-                revoke_reason = $5
+                revoke_reason = $5,
+                amr = $6
             WHERE id = $1
             "#,
-            session_id,
-            session.is_replaced,
-            session.last_active_at,
-            session.revoked_at,
-            session.revoke_reason.as_deref()
         )
+        .bind(session_id)
+        .bind(session.is_replaced)
+        .bind(session.last_active_at)
+        .bind(session.revoked_at)
+        .bind(session.revoke_reason.as_deref())
+        .bind(&amr)
         .execute(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "update session"))?;
@@ -485,27 +488,38 @@ impl SessionRepository for PostgresSessionRepository {
         let family_uuid = family_id.to_uuid();
 
         #[derive(sqlx::FromRow)]
-        struct IdRow {
+        struct RevokedRow {
             id: uuid::Uuid,
+            is_replaced: bool,
         }
 
-        let rows = sqlx::query_as::<_, IdRow>(
-            r#"
-            UPDATE sessions SET
-                revoked_at = NOW(),
-                revoke_reason = $2
-            WHERE token_family_id = $1 AND revoked_at IS NULL
-            RETURNING id
-            "#,
-        )
-        .bind(family_uuid)
-        .bind(reason)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "revoke_family"))?;
+        // Two passes close a READ COMMITTED snapshot race with `rotate_atomic`:
+        // a rotation that locked the old row first inserts its successor in a
+        // transaction our first statement cannot see. Pass 1 blocks on that lock;
+        // once the rotation commits, pass 2 (fresh snapshot) revokes the successor.
+        let mut rows: Vec<RevokedRow> = Vec::new();
+        for _ in 0..2 {
+            let pass = sqlx::query_as::<_, RevokedRow>(
+                r#"
+                UPDATE sessions SET
+                    revoked_at = NOW(),
+                    revoke_reason = $2
+                WHERE token_family_id = $1 AND revoked_at IS NULL
+                RETURNING id, is_replaced
+                "#,
+            )
+            .bind(family_uuid)
+            .bind(reason)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| Self::map_sqlx_error(e, "revoke_family"))?;
+            rows.extend(pass);
+        }
 
-        if !rows.is_empty() {
-            metrics::gauge!("korgan_active_sessions_gauge").decrement(rows.len() as f64);
+        let active_revoked = rows.iter().filter(|r| !r.is_replaced).count();
+        if active_revoked > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!("korgan_active_sessions_gauge").decrement(active_revoked as f64);
         }
 
         rows.into_iter()
@@ -524,30 +538,38 @@ impl SessionRepository for PostgresSessionRepository {
         let except_uuid = except_session.map(|s| s.to_uuid());
 
         #[derive(sqlx::FromRow)]
-        struct IdRow {
+        struct RevokedRow {
             id: uuid::Uuid,
+            is_replaced: bool,
         }
 
-        let rows = sqlx::query_as::<_, IdRow>(
-            r#"
-            UPDATE sessions SET
-                revoked_at = NOW(),
-                revoke_reason = $3
-            WHERE user_id = $1
-              AND ($2::uuid IS NULL OR id != $2)
-              AND revoked_at IS NULL
-            RETURNING id
-            "#,
-        )
-        .bind(user_uuid)
-        .bind(except_uuid)
-        .bind(reason)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "revoke_all_user_sessions"))?;
+        // Two passes: see `revoke_family` (race with `rotate_atomic` successors).
+        let mut rows: Vec<RevokedRow> = Vec::new();
+        for _ in 0..2 {
+            let pass = sqlx::query_as::<_, RevokedRow>(
+                r#"
+                UPDATE sessions SET
+                    revoked_at = NOW(),
+                    revoke_reason = $3
+                WHERE user_id = $1
+                  AND ($2::uuid IS NULL OR id != $2)
+                  AND revoked_at IS NULL
+                RETURNING id, is_replaced
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(except_uuid)
+            .bind(reason)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| Self::map_sqlx_error(e, "revoke_all_user_sessions"))?;
+            rows.extend(pass);
+        }
 
-        if !rows.is_empty() {
-            metrics::gauge!("korgan_active_sessions_gauge").decrement(rows.len() as f64);
+        let active_revoked = rows.iter().filter(|r| !r.is_replaced).count();
+        if active_revoked > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!("korgan_active_sessions_gauge").decrement(active_revoked as f64);
         }
 
         rows.into_iter()
@@ -566,6 +588,7 @@ impl SessionRepository for PostgresSessionRepository {
                 FROM sessions
                 WHERE expires_at < NOW() OR (revoked_at IS NOT NULL AND revoked_at < NOW() - INTERVAL '1 day')
                 LIMIT $1
+                FOR UPDATE SKIP LOCKED
             ),
             deleted AS (
                 DELETE FROM sessions
@@ -574,7 +597,7 @@ impl SessionRepository for PostgresSessionRepository {
             )
             SELECT
                 COALESCE((SELECT count(*) FROM deleted), 0)::bigint AS total,
-                COALESCE((SELECT count(*) FROM to_delete WHERE was_active), 0)::bigint AS active_count
+                COALESCE((SELECT count(*) FROM to_delete WHERE was_active AND id IN (SELECT id FROM deleted)), 0)::bigint AS active_count
             "#,
         )
         .bind(max_purge_i64)

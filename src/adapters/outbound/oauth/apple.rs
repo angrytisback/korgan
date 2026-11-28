@@ -22,9 +22,13 @@ use ring::signature::{
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
-use zeroize::Zeroizing;
+use tokio::sync::{Mutex, RwLock};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::adapters::outbound::http_client::{
+    MAX_OUTBOUND_RESPONSE_BYTES, create_hardened_client, is_https_url, read_response_body_limited,
+    sanitize_upstream_error_body,
+};
 use crate::domain::entities::OAuthProvider;
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
@@ -38,6 +42,8 @@ const APPLE_ISSUER: &str = "https://appleid.apple.com";
 const CLIENT_SECRET_TTL_SECS: i64 = 300;
 /// In-memory Apple JWKS cache duration.
 const JWKS_CACHE_TTL: Duration = Duration::from_secs(3_600);
+/// Minimum cooldown between forced JWKS refreshes on unknown `kid` to prevent outbound DoS.
+const JWKS_MIN_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Deserialize)]
 struct AppleJwksResponse {
@@ -48,6 +54,8 @@ struct AppleJwksResponse {
 struct AppleJwk {
     kty: String,
     kid: String,
+    #[serde(default, rename = "use")]
+    key_use: Option<String>,
     #[serde(default)]
     alg: Option<String>,
     n: String,
@@ -60,7 +68,7 @@ struct CachedJwks {
     keys: Vec<AppleJwk>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct AppleTokenResponse {
     id_token: String,
 }
@@ -85,19 +93,60 @@ struct AppleIdTokenHeader {
     alg: String,
     #[serde(default)]
     kid: Option<String>,
+    #[serde(default)]
+    crit: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct AppleIdTokenClaims {
     iss: String,
     sub: String,
-    aud: String,
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
+    aud: Vec<String>,
     exp: i64,
     iat: i64,
+    #[serde(default)]
+    nbf: Option<i64>,
     #[serde(default)]
     email: Option<String>,
     #[serde(default, deserialize_with = "deserialize_bool_or_string")]
     email_verified: bool,
+}
+
+fn deserialize_string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct StrOrVec;
+
+    impl<'de> serde::de::Visitor<'de> for StrOrVec {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string or an array of strings")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(vec![v.to_owned()])
+        }
+
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(vec![v])
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element::<String>()? {
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+
+    deserializer.deserialize_any(StrOrVec)
 }
 
 fn deserialize_bool_or_string<'de, D>(deserializer: D) -> Result<bool, D::Error>
@@ -106,11 +155,11 @@ where
 {
     struct BoolOrStr;
 
-    impl serde::de::Visitor<'_> for BoolOrStr {
+    impl<'de> serde::de::Visitor<'de> for BoolOrStr {
         type Value = bool;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a boolean or \"true\"/\"false\" string")
+            f.write_str("a boolean, null, or \"true\"/\"false\" string")
         }
 
         fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
@@ -119,6 +168,21 @@ where
 
         fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
             Ok(v.eq_ignore_ascii_case("true"))
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(false)
+        }
+
+        fn visit_some<D2>(self, d: D2) -> Result<Self::Value, D2::Error>
+        where
+            D2: serde::Deserializer<'de>,
+        {
+            d.deserialize_any(BoolOrStr)
         }
     }
 
@@ -139,6 +203,7 @@ pub struct AppleOAuthAdapter {
     token_url: String,
     jwks_url: String,
     jwks_cache: Arc<RwLock<Option<CachedJwks>>>,
+    jwks_refresh_lock: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for AppleOAuthAdapter {
@@ -179,6 +244,23 @@ fn decode_pkcs8_pem(pem: &str) -> Result<Zeroizing<Vec<u8>>, PortError> {
         .decode(b64.as_bytes())
         .map_err(|e| PortError::crypto(format!("invalid Apple PKCS#8 PEM base64: {e}")))?;
     Ok(Zeroizing::new(der))
+}
+
+/// Validates that `pem` is a syntactically and cryptographically valid PKCS#8 P-256 private key.
+///
+/// # Errors
+///
+/// Returns [`PortError`] if PEM markers, Base64, or P-256 PKCS#8 structure are invalid.
+pub fn validate_apple_private_key_pem(pem: &str) -> Result<(), PortError> {
+    let der = decode_pkcs8_pem(pem)?;
+    let rng = SystemRandom::new();
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.as_slice(), &rng)
+        .map(|_| ())
+        .map_err(|e| {
+            PortError::crypto(format!(
+                "failed to parse Apple ES256 (P-256) PKCS#8 private key: {e}"
+            ))
+        })
 }
 
 impl AppleOAuthAdapter {
@@ -236,10 +318,8 @@ impl AppleOAuthAdapter {
 
         let token_url_str = token_url.into();
         let jwks_url_str = jwks_url.into();
-        let allow_http =
-            !token_url_str.starts_with("https://") || !jwks_url_str.starts_with("https://");
-        let client =
-            crate::adapters::outbound::http_client::create_hardened_client("apple", allow_http)?;
+        let allow_http = !is_https_url(&token_url_str) || !is_https_url(&jwks_url_str);
+        let client = create_hardened_client("apple", allow_http)?;
 
         Ok(Self {
             client,
@@ -253,6 +333,7 @@ impl AppleOAuthAdapter {
             token_url: token_url_str,
             jwks_url: jwks_url_str,
             jwks_cache: Arc::new(RwLock::new(None)),
+            jwks_refresh_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -303,17 +384,14 @@ impl AppleOAuthAdapter {
         })?;
 
         let status = res.status();
-        let body_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "apple",
-            res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let body_bytes =
+            read_response_body_limited("apple", res, MAX_OUTBOUND_RESPONSE_BYTES).await?;
 
         if !status.is_success() {
+            let err_snippet = sanitize_upstream_error_body(&body_bytes);
             return Err(PortError::external_service(
                 "apple",
-                format!("JWKS endpoint returned error status {status}"),
+                format!("JWKS endpoint returned error status {status}: {err_snippet}"),
                 None,
             ));
         }
@@ -345,7 +423,25 @@ impl AppleOAuthAdapter {
             }
         }
 
-        // Cache miss, stale, or unknown kid (key rotation): refresh from Apple JWKS.
+        // Single-flight refresh lock + minimum cooldown to prevent thundering herd
+        // and unknown-kid outbound amplification attacks against Apple's JWKS endpoint.
+        let _refresh_guard = self.jwks_refresh_lock.lock().await;
+        {
+            let cache = self.jwks_cache.read().await;
+            if let Some(cached) = cache.as_ref() {
+                if cached.fetched_at.elapsed() < JWKS_CACHE_TTL
+                    && let Some(key) = cached.keys.iter().find(|k| k.kid == kid)
+                {
+                    return Ok(key.clone());
+                }
+                if cached.fetched_at.elapsed() < JWKS_MIN_REFRESH_COOLDOWN {
+                    return Err(PortError::security(format!(
+                        "Apple JWKS does not contain key id '{kid}' (refresh throttled)"
+                    )));
+                }
+            }
+        }
+
         let keys = self.fetch_jwks().await?;
         keys.into_iter().find(|k| k.kid == kid).ok_or_else(|| {
             PortError::security(format!("Apple JWKS does not contain key id '{kid}'"))
@@ -371,6 +467,12 @@ impl AppleOAuthAdapter {
         let header: AppleIdTokenHeader = serde_json::from_slice(&header_bytes)
             .map_err(|e| PortError::security(format!("invalid Apple id_token header JSON: {e}")))?;
 
+        if header.crit.is_some() {
+            return Err(PortError::security(
+                "unsupported critical JWS header extension ('crit') in Apple id_token",
+            ));
+        }
+
         if header.alg != "RS256" {
             return Err(PortError::security(format!(
                 "unsupported Apple id_token alg '{}', expected 'RS256'",
@@ -387,6 +489,11 @@ impl AppleOAuthAdapter {
         let jwk = self.find_jwk(kid).await?;
         if jwk.kty != "RSA" {
             return Err(PortError::security("Apple JWK key type must be RSA"));
+        }
+        if let Some(ref key_use) = jwk.key_use
+            && key_use != "sig"
+        {
+            return Err(PortError::security("Apple JWK key use must be 'sig'"));
         }
         if let Some(ref alg) = jwk.alg
             && alg != "RS256"
@@ -428,8 +535,13 @@ impl AppleOAuthAdapter {
                 claims.iss
             )));
         }
-        if claims.aud != self.client_id {
+        if !claims.aud.iter().any(|a| a == &self.client_id) {
             return Err(PortError::security("Apple id_token audience mismatch"));
+        }
+        if claims.exp <= claims.iat {
+            return Err(PortError::security(
+                "invalid Apple id_token lifetime: exp must exceed iat",
+            ));
         }
         let now = Utc::now().timestamp();
         if claims.exp <= now {
@@ -437,6 +549,11 @@ impl AppleOAuthAdapter {
         }
         if claims.iat > now.saturating_add(60) {
             return Err(PortError::security("Apple id_token issued in the future"));
+        }
+        if let Some(nbf) = claims.nbf
+            && nbf > now.saturating_add(60)
+        {
+            return Err(PortError::security("Apple id_token is not yet valid (nbf)"));
         }
         if claims.sub.trim().is_empty() {
             return Err(PortError::security("Apple id_token missing subject"));
@@ -496,15 +613,12 @@ impl OAuthProviderPort for AppleOAuthAdapter {
             })?;
 
         let status = res.status();
-        let body_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "apple",
-            res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let body_bytes = Zeroizing::new(
+            read_response_body_limited("apple", res, MAX_OUTBOUND_RESPONSE_BYTES).await?,
+        );
 
         if !status.is_success() {
-            let body_str = String::from_utf8_lossy(&body_bytes);
+            let body_str = sanitize_upstream_error_body(&body_bytes);
             return Err(PortError::external_service(
                 "apple",
                 format!("token exchange error ({status}): {body_str}"),
@@ -519,8 +633,10 @@ impl OAuthProviderPort for AppleOAuthAdapter {
                 Some(Box::new(e)),
             )
         })?;
+        drop(body_bytes);
 
         let claims = self.verify_id_token(&token_data.id_token).await?;
+        drop(token_data);
 
         if !claims.email_verified {
             return Err(PortError::security("apple account email is not verified"));

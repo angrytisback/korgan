@@ -12,7 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
-use crate::adapters::inbound::http::extractors::AdminUser;
+use crate::adapters::inbound::http::extractors::{AdminUser, ClientMetadata};
 use crate::adapters::inbound::http::state::AppState;
 use crate::application::dto::{
     AdminUserItem, BanUserCommand, BanUserResult, ListUsersQuery, PaginatedUsersResult,
@@ -232,6 +232,7 @@ pub async fn list_users(
 pub async fn ban_user(
     State(state): State<AppState>,
     admin: AdminUser,
+    metadata: ClientMetadata,
     Path(id): Path<Uuid>,
     payload: Option<Json<BanUserRequest>>,
 ) -> Result<Json<BanUserResponse>, ApiError> {
@@ -245,7 +246,15 @@ pub async fn ban_user(
         actor_role: admin.role,
     };
 
-    let result = state.ban_user_use_case.execute(cmd).await?;
+    let result = state
+        .ban_user_use_case
+        .execute_with_context(
+            cmd,
+            Some(metadata.ip),
+            metadata.user_agent,
+            metadata.request_id,
+        )
+        .await?;
     Ok(Json(result.into()))
 }
 
@@ -276,6 +285,7 @@ pub async fn ban_user(
 pub async fn unban_user(
     State(state): State<AppState>,
     admin: AdminUser,
+    metadata: ClientMetadata,
     Path(id): Path<Uuid>,
 ) -> Result<Json<UnbanUserResponse>, ApiError> {
     let user_id = UserId::from_uuid(id)?;
@@ -286,6 +296,14 @@ pub async fn unban_user(
         actor_role: admin.role,
     };
 
-    let result = state.unban_user_use_case.execute(cmd).await?;
+    let result = state
+        .unban_user_use_case
+        .execute_with_context(
+            cmd,
+            Some(metadata.ip),
+            metadata.user_agent,
+            metadata.request_id,
+        )
+        .await?;
     Ok(Json(result.into()))
 }

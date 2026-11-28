@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use validator::Validate;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::entities::AccountStatus;
 use crate::domain::value_objects::{RequestId, SessionId, UserId};
@@ -54,6 +55,12 @@ impl std::fmt::Debug for RegisterCommand {
     }
 }
 
+impl Drop for RegisterCommand {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
 /// Command to authenticate using primary credentials (email + password).
 #[derive(Clone, Validate)]
 pub struct LoginCommand {
@@ -91,6 +98,12 @@ impl std::fmt::Debug for LoginCommand {
     }
 }
 
+impl Drop for LoginCommand {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
 /// Command to rotate an existing refresh token session.
 #[derive(Clone, Validate)]
 pub struct RefreshTokenCommand {
@@ -119,6 +132,12 @@ impl std::fmt::Debug for RefreshTokenCommand {
     }
 }
 
+impl Drop for RefreshTokenCommand {
+    fn drop(&mut self) {
+        self.refresh_token.zeroize();
+    }
+}
+
 /// Command to verify user's e-mail address via single-use token.
 #[derive(Clone, Validate)]
 pub struct VerifyEmailCommand {
@@ -144,6 +163,12 @@ impl std::fmt::Debug for VerifyEmailCommand {
             .field("user_agent", &self.user_agent)
             .field("request_id", &self.request_id)
             .finish()
+    }
+}
+
+impl Drop for VerifyEmailCommand {
+    fn drop(&mut self) {
+        self.token.zeroize();
     }
 }
 
@@ -188,6 +213,13 @@ impl std::fmt::Debug for VerifyMfaLoginCommand {
     }
 }
 
+impl Drop for VerifyMfaLoginCommand {
+    fn drop(&mut self) {
+        self.mfa_ticket.zeroize();
+        self.code.zeroize();
+    }
+}
+
 /// Result returned upon successful user registration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterResult {
@@ -205,7 +237,7 @@ pub struct RegisterResult {
 }
 
 /// Token bundle issued upon successful authentication or rotation.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct AuthTokensResult {
     /// RFC 9068 `EdDSA` Access Token JWT.
     pub access_token: String,
@@ -214,12 +246,15 @@ pub struct AuthTokensResult {
     pub refresh_token: String,
 
     /// `OAuth2` token type, always "Bearer".
+    #[zeroize(skip)]
     pub token_type: &'static str,
 
     /// Access token validity duration in seconds.
+    #[zeroize(skip)]
     pub expires_in: i64,
 
     /// Unique session identifier associated with these tokens.
+    #[zeroize(skip)]
     pub session_id: SessionId,
 }
 
@@ -236,12 +271,13 @@ impl std::fmt::Debug for AuthTokensResult {
 }
 
 /// Challenge ticket issued when primary credentials are valid but MFA is required.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct MfaChallengeResult {
     /// Ephemeral challenge ticket required to complete login.
     pub mfa_ticket: String,
 
     /// Validity lifetime of the ticket in seconds.
+    #[zeroize(skip)]
     pub expires_in_secs: u64,
 }
 

@@ -106,7 +106,7 @@ impl RegisterUserUseCase {
         let audit = AuditLog::new(
             Some(user.id),
             cmd.ip_address,
-            cmd.user_agent,
+            cmd.user_agent.clone(),
             cmd.request_id,
             audit_events::REGISTER,
             AuditEventStatus::Success,

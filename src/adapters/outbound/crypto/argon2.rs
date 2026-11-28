@@ -17,6 +17,12 @@ use crate::ports::services::PasswordHasher;
 /// against CPU starvation and out-of-memory (OOM) conditions.
 pub const DEFAULT_MAX_CONCURRENCY: usize = 16;
 
+/// Upper bounds enforced when verifying stored PHC hashes so a corrupted or
+/// tampered database row cannot trigger multi-gigabyte Argon2 allocations (OOM DoS).
+const MAX_VERIFY_MEMORY_KIB: u32 = 524_288; // 512 MiB
+const MAX_VERIFY_ITERATIONS: u32 = 32;
+const MAX_VERIFY_PARALLELISM: u32 = 16;
+
 /// Production Argon2id password hasher.
 ///
 /// Limits concurrent operations via a [`tokio::sync::Semaphore`] and executes
@@ -182,12 +188,23 @@ impl PasswordHasher for Argon2PasswordHasher {
         let permit = self.acquire_permit().await?;
 
         let password_bytes = Zeroizing::new(password.as_bytes().to_vec());
-        let hash_str = hash.as_str().to_string();
+        let hash_str = Zeroizing::new(hash.as_str().to_string());
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let parsed_hash = PhcHash::new(&hash_str)
                 .map_err(|e| PortError::crypto(format!("failed to parse PHC hash: {e}")))?;
+
+            let phc_params = Params::try_from(&parsed_hash)
+                .map_err(|e| PortError::crypto(format!("invalid Argon2 PHC parameters: {e}")))?;
+            if phc_params.m_cost() > MAX_VERIFY_MEMORY_KIB
+                || phc_params.t_cost() > MAX_VERIFY_ITERATIONS
+                || phc_params.p_cost() > MAX_VERIFY_PARALLELISM
+            {
+                return Err(PortError::security(
+                    "Argon2 PHC parameters exceed maximum safe verification bounds",
+                ));
+            }
 
             let argon2 = Argon2::default();
             let verify_res = argon2.verify_password(&password_bytes, &parsed_hash);

@@ -407,13 +407,22 @@ fn build_password_and_mfa_use_cases(
         secret_cipher.clone(),
         ports.token_store.clone(),
         event_bus.clone(),
-    );
+    )
+    // Enabling MFA must revoke pre-existing password-only sessions and upgrade the
+    // caller's session `amr`; without this the use case silently skips both.
+    .with_session_repo(ports.session_repo.clone());
 
+    // Session revocation and the TOTP fallback for passwordless accounts are part
+    // of the security contract of disabling MFA; without them the use case would
+    // silently leave every other session alive and lock OAuth/passkey-only
+    // accounts out of disabling MFA.
     let disable_totp = DisableTotpUseCase::new(
         ports.user_repo.clone(),
         ports.password_hasher.clone(),
         event_bus.clone(),
-    );
+    )
+    .with_session_revocation(ports.session_repo.clone(), ports.token_store.clone())
+    .with_totp_fallback(totp_service.clone(), secret_cipher.clone());
 
     let verify_mfa_login = VerifyMfaLoginUseCase::new(
         ports.user_repo.clone(),
@@ -486,7 +495,10 @@ fn build_session_user_admin_use_cases(
     );
     let unban_user = UnbanUserUseCase::new(ports.user_repo.clone(), event_bus.clone());
     let issue_ws_ticket = IssueWsTicketUseCase::new(ports.token_store.clone());
-    let verify_ws_ticket = VerifyWsTicketUseCase::new(ports.token_store.clone());
+    // Without the repositories the ticket would be honoured for up to its TTL even
+    // after the session was revoked or the account banned, and with a stale role.
+    let verify_ws_ticket = VerifyWsTicketUseCase::new(ports.token_store.clone())
+        .with_repositories(ports.user_repo.clone(), ports.session_repo.clone());
     let bootstrap = BootstrapSuperadminUseCase::new(
         ports.user_repo.clone(),
         ports.password_hasher.clone(),

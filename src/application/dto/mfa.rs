@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use validator::Validate;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::value_objects::{RequestId, UserId};
 
@@ -18,7 +19,7 @@ pub struct SetupTotpCommand {
 }
 
 /// Result of TOTP setup containing the secret and QR code.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct TotpSetupResult {
     /// Base32-encoded TOTP secret for manual entry.
     pub secret: String,
@@ -68,8 +69,14 @@ impl std::fmt::Debug for EnableTotpCommand {
     }
 }
 
+impl Drop for EnableTotpCommand {
+    fn drop(&mut self) {
+        self.code.zeroize();
+    }
+}
+
 /// Result returned when MFA is successfully enabled, showing backup codes ONCE.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct TotpEnabledResult {
     /// 10 single-use plaintext backup codes.
     pub backup_codes: Vec<String>,
@@ -89,7 +96,7 @@ pub struct DisableTotpCommand {
     /// Authenticated user identifier.
     pub user_id: UserId,
 
-    /// Current plaintext password to confirm destructive action.
+    /// Current plaintext password (or 6-digit TOTP code for passwordless accounts) to confirm destructive action.
     #[validate(length(min = 1, message = "password must not be empty"))]
     pub current_password: String,
 
@@ -112,6 +119,12 @@ impl std::fmt::Debug for DisableTotpCommand {
             .field("user_agent", &self.user_agent)
             .field("request_id", &self.request_id)
             .finish()
+    }
+}
+
+impl Drop for DisableTotpCommand {
+    fn drop(&mut self) {
+        self.current_password.zeroize();
     }
 }
 
@@ -144,5 +157,11 @@ impl std::fmt::Debug for RegenerateBackupCodesCommand {
             .field("user_agent", &self.user_agent)
             .field("request_id", &self.request_id)
             .finish()
+    }
+}
+
+impl Drop for RegenerateBackupCodesCommand {
+    fn drop(&mut self) {
+        self.code.zeroize();
     }
 }

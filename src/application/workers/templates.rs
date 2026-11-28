@@ -12,7 +12,10 @@
 //! Supported placeholders: `{{app_name}}`, `{{action_url}}`, `{{support_email}}`,
 //! `{{expires_hours}}`. Values interpolated into HTML templates are HTML-escaped.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Maximum permitted external template file size (256 KiB) to prevent memory exhaustion.
+const MAX_TEMPLATE_FILE_BYTES: u64 = 256 * 1024;
 
 /// Supported built-in locales.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -135,7 +138,11 @@ impl MailTemplateEngine {
         let support = self.support_email.as_deref().unwrap_or("");
         let expires = expires_hours.to_string();
 
+        // Defence in depth: a subject is a single header line. Strip any CR/LF that
+        // an override template or interpolated value could smuggle in, so no
+        // downstream transport (SMTP/API) can be fed a header-injection payload.
         let subject = interpolate(&raw_subject, &self.app_name, action_url, support, &expires)
+            .replace(['\r', '\n'], " ")
             .trim()
             .to_owned();
         let text = interpolate(&raw_text, &self.app_name, action_url, support, &expires);
@@ -157,6 +164,13 @@ impl MailTemplateEngine {
 
     fn load_override(&self, kind: MailTemplateKind, ext: &str) -> Option<String> {
         let dir = self.template_dir.as_deref()?;
+        if dir.components().any(|c| matches!(c, Component::ParentDir)) {
+            tracing::warn!(
+                template_dir = %dir.display(),
+                "ignoring mail.template_dir containing parent-directory ('..') traversal"
+            );
+            return None;
+        }
         let filename = format!("{}.{ext}", kind.as_str());
         let localized = dir.join(self.locale.as_str()).join(&filename);
         if let Some(content) = read_utf8_if_exists(&localized) {
@@ -168,9 +182,15 @@ impl MailTemplateEngine {
 }
 
 fn read_utf8_if_exists(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_TEMPLATE_FILE_BYTES {
+        return None;
+    }
     std::fs::read_to_string(path).ok()
 }
 
+/// Performs single-pass `{{placeholder}}` interpolation so replacement values
+/// (e.g. `app_name` containing `{{action_url}}`) are never re-scanned or expanded.
 fn interpolate(
     template: &str,
     app_name: &str,
@@ -178,11 +198,40 @@ fn interpolate(
     support_email: &str,
     expires_hours: &str,
 ) -> String {
-    template
-        .replace("{{app_name}}", app_name)
-        .replace("{{action_url}}", action_url)
-        .replace("{{support_email}}", support_email)
-        .replace("{{expires_hours}}", expires_hours)
+    let mut out = String::with_capacity(template.len() + action_url.len());
+    let mut rest = template;
+
+    while let Some(open_idx) = rest.find("{{") {
+        if let Some(prefix) = rest.get(..open_idx) {
+            out.push_str(prefix);
+        }
+        let Some(after_open) = rest.get(open_idx + 2..) else {
+            break;
+        };
+        if let Some(close_idx) = after_open.find("}}") {
+            let key = after_open.get(..close_idx).unwrap_or("");
+            match key {
+                "app_name" => out.push_str(app_name),
+                "action_url" => out.push_str(action_url),
+                "support_email" => out.push_str(support_email),
+                "expires_hours" => out.push_str(expires_hours),
+                _ => {
+                    out.push_str("{{");
+                    out.push_str(key);
+                    out.push_str("}}");
+                }
+            }
+            rest = after_open.get(close_idx + 2..).unwrap_or("");
+        } else {
+            out.push_str("{{");
+            out.push_str(after_open);
+            rest = "";
+            break;
+        }
+    }
+
+    out.push_str(rest);
+    out
 }
 
 fn escape_html(input: &str) -> String {
@@ -252,6 +301,14 @@ const fn builtin_templates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subject_never_contains_line_breaks() {
+        let engine = MailTemplateEngine::new("Acme\r\nBcc: evil@x.example", None, "en", None);
+        let mail = engine.render(MailTemplateKind::Verification, "https://a.example/t", 24);
+        assert!(!mail.subject.contains('\r'));
+        assert!(!mail.subject.contains('\n'));
+    }
 
     #[test]
     fn renders_english_and_turkish_with_brand_and_support() {

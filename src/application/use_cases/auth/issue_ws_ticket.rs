@@ -5,6 +5,7 @@ use std::sync::Arc;
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
 use rand::TryRng;
 use rand::rngs::SysRng as OsRng;
+use zeroize::Zeroize;
 
 use crate::application::error::AppError;
 use crate::domain::value_objects::{SessionId, UserId};
@@ -61,6 +62,7 @@ impl IssueWsTicketUseCase {
             .try_fill_bytes(&mut bytes)
             .map_err(|e| AppError::internal("failed to generate random bytes from OsRng", e))?;
         let ticket = BASE64_URL_SAFE_NO_PAD.encode(bytes);
+        bytes.zeroize();
 
         let payload = WsTicketPayload {
             sub: user_id.to_string(),

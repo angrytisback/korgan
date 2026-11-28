@@ -159,9 +159,18 @@ impl WebAuthnService for WebauthnRsAdapter {
         let creds: Vec<DiscoverableKey> = candidate_passkeys
             .iter()
             .filter_map(|p| {
-                serde_json::from_value::<WebauthnPasskey>(p.passkey_json.clone())
-                    .ok()
-                    .map(DiscoverableKey::from)
+                match serde_json::from_value::<WebauthnPasskey>(p.passkey_json.clone()) {
+                    Ok(parsed) => Some(DiscoverableKey::from(parsed)),
+                    Err(e) => {
+                        tracing::warn!(
+                            passkey_id = %p.id,
+                            user_id = %p.user_id,
+                            error = %e,
+                            "skipping corrupted passkey_json during discoverable login"
+                        );
+                        None
+                    }
+                }
             })
             .collect();
 
@@ -187,7 +196,12 @@ impl WebAuthnService for WebauthnRsAdapter {
                 serde_json::from_value::<WebauthnPasskey>(pk.passkey_json.clone())
                 && parsed.cred_id().as_slice() == auth_result.cred_id().as_slice()
             {
-                let _ = parsed.update_credential(&auth_result);
+                if parsed.update_credential(&auth_result) == Some(true) {
+                    tracing::debug!(
+                        passkey_id = %pk.id,
+                        "updated passkey credential counter/backup state"
+                    );
+                }
                 matched = Some(parsed);
                 break;
             }

@@ -3,7 +3,12 @@
 use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::adapters::outbound::http_client::{
+    MAX_OUTBOUND_RESPONSE_BYTES, create_hardened_client, is_https_url, read_response_body_limited,
+    sanitize_upstream_error_body,
+};
 use crate::domain::entities::OAuthProvider;
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
@@ -34,7 +39,7 @@ impl std::fmt::Debug for GoogleOAuthAdapter {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
 struct GoogleTokenResponse {
     access_token: String,
 }
@@ -86,10 +91,8 @@ impl GoogleOAuthAdapter {
         let token_url_str = token_url.into();
         let userinfo_url_str = userinfo_url.into();
 
-        let allow_http =
-            !token_url_str.starts_with("https://") || !userinfo_url_str.starts_with("https://");
-        let client =
-            crate::adapters::outbound::http_client::create_hardened_client("google", allow_http)?;
+        let allow_http = !is_https_url(&token_url_str) || !is_https_url(&userinfo_url_str);
+        let client = create_hardened_client("google", allow_http)?;
 
         Ok(Self {
             client,
@@ -153,15 +156,12 @@ impl OAuthProviderPort for GoogleOAuthAdapter {
             })?;
 
         let status = res.status();
-        let body_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "google",
-            res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let body_bytes = Zeroizing::new(
+            read_response_body_limited("google", res, MAX_OUTBOUND_RESPONSE_BYTES).await?,
+        );
 
         if !status.is_success() {
-            let body_str = String::from_utf8_lossy(&body_bytes);
+            let body_str = sanitize_upstream_error_body(&body_bytes);
             return Err(PortError::external_service(
                 "google",
                 format!("token exchange error ({status}): {body_str}"),
@@ -176,6 +176,7 @@ impl OAuthProviderPort for GoogleOAuthAdapter {
                 Some(Box::new(e)),
             )
         })?;
+        drop(body_bytes);
 
         let userinfo_res = self
             .client
@@ -190,17 +191,14 @@ impl OAuthProviderPort for GoogleOAuthAdapter {
                     Some(Box::new(e)),
                 )
             })?;
+        drop(token_data);
 
         let userinfo_status = userinfo_res.status();
-        let userinfo_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-            "google",
-            userinfo_res,
-            crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-        )
-        .await?;
+        let userinfo_bytes =
+            read_response_body_limited("google", userinfo_res, MAX_OUTBOUND_RESPONSE_BYTES).await?;
 
         if !userinfo_status.is_success() {
-            let body_str = String::from_utf8_lossy(&userinfo_bytes);
+            let body_str = sanitize_upstream_error_body(&userinfo_bytes);
             return Err(PortError::external_service(
                 "google",
                 format!("userinfo fetch error ({userinfo_status}): {body_str}"),

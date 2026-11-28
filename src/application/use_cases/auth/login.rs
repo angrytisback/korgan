@@ -150,6 +150,10 @@ impl LoginUseCase {
         rate_limit_key: &str,
         cmd: &LoginCommand,
     ) -> Result<(), AppError> {
+        if self.config.max_attempts_per_ip == 0 {
+            return Ok(());
+        }
+
         let rate_status = self
             .rate_limiter
             .check_and_increment(
@@ -369,7 +373,7 @@ impl LoginUseCase {
             .record_audit(AuditLog::new(
                 Some(user_id),
                 Some(cmd.ip_address),
-                cmd.user_agent,
+                cmd.user_agent.clone(),
                 cmd.request_id,
                 audit_events::MFA_CHALLENGED,
                 AuditEventStatus::Success,
@@ -399,7 +403,7 @@ impl LoginUseCase {
             refresh_token_hash,
             cmd.ip_address,
             cmd.user_agent.clone(),
-            cmd.device_name,
+            cmd.device_name.clone(),
             refresh_chrono,
         )
         .with_amr(smallvec![Cow::Borrowed("pwd")]);
@@ -407,7 +411,7 @@ impl LoginUseCase {
         let audit = AuditLog::new(
             Some(user_id),
             Some(cmd.ip_address),
-            cmd.user_agent,
+            cmd.user_agent.clone(),
             cmd.request_id,
             audit_events::LOGIN_SUCCESS,
             AuditEventStatus::Success,
@@ -435,12 +439,14 @@ impl LoginUseCase {
                 audit,
             )
             .await?;
-        let _ = self.rate_limiter.reset(rate_limit_key).await;
+        if self.config.max_attempts_per_ip > 0 {
+            let _ = self.rate_limiter.reset(rate_limit_key).await;
+        }
 
         let access_ttl_secs =
             i64::try_from(self.config.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
         let iat = now.timestamp();
-        let exp = iat + access_ttl_secs;
+        let exp = iat.saturating_add(access_ttl_secs);
         let jti = uuid::Uuid::now_v7().to_string();
 
         let claims = AccessTokenClaims {

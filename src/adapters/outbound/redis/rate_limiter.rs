@@ -26,7 +26,7 @@ local limit = tonumber(ARGV[3])
 local member = ARGV[4]
 
 local clear_before = now - window
-redis.call('ZREMRANGEBYSCORE', key, 0, clear_before)
+redis.call('ZREMRANGEBYSCORE', key, '-inf', clear_before)
 local current_count = redis.call('ZCARD', key)
 
 if current_count < limit then
@@ -107,12 +107,12 @@ impl RateLimiterPort for RedisRateLimiter {
         let now_since_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let now_ms = now_since_epoch.as_millis() as u64;
+        let now_ms = u64::try_from(now_since_epoch.as_millis()).unwrap_or(u64::MAX);
         let now_secs = now_since_epoch.as_secs();
-        let window_ms = window.as_millis().max(1) as u64;
+        let window_ms = u64::try_from(window.as_millis().max(1)).unwrap_or(u64::MAX);
         let member = format!("{now_ms}:{}", uuid::Uuid::now_v7());
 
-        let result: (i32, i32, i64) = self
+        let result: (i64, i64, i64) = self
             .script
             .key(namespaced)
             .arg(now_ms)
@@ -127,8 +127,8 @@ impl RateLimiterPort for RedisRateLimiter {
         drop(conn);
 
         let allowed = result.0 == 1;
-        let remaining = result.1.max(0) as u32;
-        let reset_epoch_secs = result.2.max(0) as u64;
+        let remaining = u32::try_from(result.1.max(0)).unwrap_or(u32::MAX);
+        let reset_epoch_secs = u64::try_from(result.2.max(0)).unwrap_or(0);
 
         let retry_after_secs = if allowed {
             None

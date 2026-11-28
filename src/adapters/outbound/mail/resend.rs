@@ -5,7 +5,12 @@ use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
+use zeroize::Zeroizing;
 
+use crate::adapters::outbound::http_client::{
+    MAX_OUTBOUND_RESPONSE_BYTES, create_hardened_client, is_https_url, read_response_body_limited,
+    sanitize_upstream_error_body,
+};
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
 use crate::ports::services::MailProvider;
@@ -67,9 +72,8 @@ impl ResendMailProvider {
         } else {
             format!("{trimmed}/emails")
         };
-        let allow_http = !api_url.starts_with("https://");
-        let client =
-            crate::adapters::outbound::http_client::create_hardened_client("resend", allow_http)?;
+        let allow_http = !is_https_url(&api_url);
+        let client = create_hardened_client("resend", allow_http)?;
 
         Ok(Self {
             client,
@@ -98,9 +102,10 @@ impl MailProvider for ResendMailProvider {
         };
 
         let mut headers = HeaderMap::new();
-        let auth_val = format!("Bearer {}", self.api_key.expose_secret());
+        let auth_val = Zeroizing::new(format!("Bearer {}", self.api_key.expose_secret()));
         let mut auth_header = HeaderValue::from_str(&auth_val)
             .map_err(|e| PortError::crypto(format!("invalid authorization header value: {e}")))?;
+        drop(auth_val);
         auth_header.set_sensitive(true);
         headers.insert(AUTHORIZATION, auth_header);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -122,14 +127,11 @@ impl MailProvider for ResendMailProvider {
 
         let status = response.status();
         if !status.is_success() {
-            let body_bytes = crate::adapters::outbound::http_client::read_response_body_limited(
-                "resend",
-                response,
-                crate::adapters::outbound::http_client::MAX_OUTBOUND_RESPONSE_BYTES,
-            )
-            .await
-            .unwrap_or_default();
-            let error_text = String::from_utf8_lossy(&body_bytes);
+            let body_bytes =
+                read_response_body_limited("resend", response, MAX_OUTBOUND_RESPONSE_BYTES)
+                    .await
+                    .unwrap_or_default();
+            let error_text = sanitize_upstream_error_body(&body_bytes);
             return Err(PortError::external_service(
                 "resend",
                 format!("Resend API returned error status {status}: {error_text}"),

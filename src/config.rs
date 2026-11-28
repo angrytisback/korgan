@@ -522,6 +522,10 @@ pub struct AuthSettings {
     pub password_history_depth: u16,
     /// Grace period before a `pending_deletion` account is purged.
     pub account_deletion_grace_days: u32,
+    /// Shared secret authenticating internal realtime gateways calling `/api/v1/auth/ws-ticket/verify`.
+    /// Required at runtime in `production` to verify WebSocket tickets over HTTP.
+    #[serde(default)]
+    pub ws_gateway_secret: Option<SecretString>,
 }
 
 /// Outbound mail settings.
@@ -869,6 +873,15 @@ impl Settings {
                 ));
             }
         }
+        if self.is_production()
+            && (server.trusted_proxy_header.is_some() || self.rate_limit.trust_proxy_headers)
+            && server.trusted_proxy_cidrs.is_empty()
+        {
+            problems.push(
+                "server.trusted_proxy_cidrs must not be empty in production when proxy IP headers are trusted"
+                    .to_owned(),
+            );
+        }
     }
 
     fn validate_storage(&self, problems: &mut Vec<String>) {
@@ -1018,6 +1031,13 @@ impl Settings {
         if auth.account_deletion_grace_days == 0 {
             problems.push("auth.account_deletion_grace_days must be at least 1".to_owned());
         }
+        if let Some(ref secret) = auth.ws_gateway_secret
+            && secret.expose_secret().trim().len() < 16
+        {
+            problems.push(
+                "auth.ws_gateway_secret must be at least 16 characters when configured".to_owned(),
+            );
+        }
     }
 
     fn validate_mail(&self, problems: &mut Vec<String>) {
@@ -1041,10 +1061,18 @@ impl Settings {
                 mail.default_locale
             ));
         }
-        if let Some(ref dir) = mail.template_dir
-            && dir.trim().is_empty()
-        {
-            problems.push("mail.template_dir must not be empty when set".to_owned());
+        if let Some(ref dir) = mail.template_dir {
+            if dir.trim().is_empty() {
+                problems.push("mail.template_dir must not be empty when set".to_owned());
+            } else if std::path::Path::new(dir)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                problems.push(
+                    "mail.template_dir must not contain parent-directory ('..') traversal"
+                        .to_owned(),
+                );
+            }
         }
         match mail.provider {
             MailProvider::Console => {
@@ -1064,6 +1092,12 @@ impl Settings {
                         "mail.smtp.username and mail.smtp.password must be set together".to_owned(),
                     );
                 }
+                if self.is_production() && mail.smtp.tls == SmtpTls::None {
+                    problems.push(
+                        "mail.smtp.tls = none is forbidden in production; configure 'starttls' or 'tls'"
+                            .to_owned(),
+                    );
+                }
             }
             MailProvider::Resend => {
                 if mail
@@ -1075,7 +1109,12 @@ impl Settings {
                     problems
                         .push("mail.resend.api_key is required when provider = resend".to_owned());
                 }
-                check_http_url("mail.resend.api_url", &mail.resend.api_url, problems);
+                check_http_url(
+                    "mail.resend.api_url",
+                    &mail.resend.api_url,
+                    self.is_production(),
+                    problems,
+                );
             }
             MailProvider::Ses => {
                 problems.push(
@@ -1088,7 +1127,12 @@ impl Settings {
 
     fn validate_integrations(&self, problems: &mut Vec<String>) {
         if self.hibp.enabled {
-            check_http_url("hibp.api_url", &self.hibp.api_url, problems);
+            check_http_url(
+                "hibp.api_url",
+                &self.hibp.api_url,
+                self.is_production(),
+                problems,
+            );
             if self.hibp.timeout_secs == 0 {
                 problems.push("hibp.timeout_secs must be greater than zero".to_owned());
             }
@@ -1161,7 +1205,12 @@ impl Settings {
             }
             match self.oauth.google.redirect_uri.as_deref() {
                 Some(uri) if !uri.trim().is_empty() => {
-                    check_http_url("oauth.google.redirect_uri", uri, problems);
+                    check_http_url(
+                        "oauth.google.redirect_uri",
+                        uri,
+                        self.is_production(),
+                        problems,
+                    );
                 }
                 _ => {
                     problems.push(
@@ -1200,7 +1249,12 @@ impl Settings {
             }
             match self.oauth.github.redirect_uri.as_deref() {
                 Some(uri) if !uri.trim().is_empty() => {
-                    check_http_url("oauth.github.redirect_uri", uri, problems);
+                    check_http_url(
+                        "oauth.github.redirect_uri",
+                        uri,
+                        self.is_production(),
+                        problems,
+                    );
                 }
                 _ => {
                     problems.push(
@@ -1228,19 +1282,33 @@ impl Settings {
                     "oauth.apple.key_id must not be empty when apple oauth is enabled".to_owned(),
                 );
             }
-            if apple
-                .private_key_pem
-                .as_ref()
-                .is_none_or(|s| s.expose_secret().trim().is_empty())
-            {
-                problems.push(
-                    "oauth.apple.private_key_pem must not be empty when apple oauth is enabled"
-                        .to_owned(),
-                );
+            match apple.normalized_private_key_pem() {
+                Some(pem) if !pem.expose_secret().trim().is_empty() => {
+                    if let Err(e) =
+                        crate::adapters::outbound::oauth::apple::validate_apple_private_key_pem(
+                            pem.expose_secret(),
+                        )
+                    {
+                        problems.push(format!(
+                            "oauth.apple.private_key_pem must be a valid PKCS#8 P-256 private key ({e})"
+                        ));
+                    }
+                }
+                _ => {
+                    problems.push(
+                        "oauth.apple.private_key_pem must not be empty when apple oauth is enabled"
+                            .to_owned(),
+                    );
+                }
             }
             match apple.redirect_uri.as_deref() {
                 Some(uri) if !uri.trim().is_empty() => {
-                    check_http_url("oauth.apple.redirect_uri", uri, problems);
+                    check_http_url(
+                        "oauth.apple.redirect_uri",
+                        uri,
+                        self.is_production(),
+                        problems,
+                    );
                 }
                 _ => {
                     problems.push(
@@ -1363,14 +1431,14 @@ where
                     .map_err(E::custom);
             }
             let mut items = Vec::new();
-            for entry in trimmed.split(',') {
+            for (idx, entry) in trimmed.split(',').enumerate() {
                 let entry = entry.trim();
                 if entry.is_empty() {
                     continue;
                 }
                 let Some((kid, key)) = entry.split_once('=') else {
                     return Err(E::custom(format!(
-                        "invalid previous_ed25519_public_keys entry '{entry}': expected 'kid=key' or JSON array"
+                        "invalid previous_ed25519_public_keys entry at index {idx}: expected 'kid=key' or JSON array"
                     )));
                 };
                 items.push(PreviousEd25519PublicKey {
@@ -1450,15 +1518,29 @@ fn apply_aliases(mut env: HashMap<String, String>) -> HashMap<String, String> {
     env
 }
 
-/// Validates that `value` is an `http(s)://host[:port]` origin without a path.
+/// Validates that `value` is an `http(s)://host[:port]` origin without path, query, or userinfo.
 fn check_origin(name: &str, value: &str, require_https: bool, problems: &mut Vec<String>) {
     let Ok(uri) = value.parse::<http::Uri>() else {
         problems.push(format!("{name} must be a valid URL"));
         return;
     };
     let scheme = uri.scheme_str();
-    if !matches!(scheme, Some("http" | "https")) || uri.authority().is_none() {
+    let Some(authority) = uri.authority() else {
         problems.push(format!("{name} must be an http(s) URL with a host"));
+        return;
+    };
+    if !matches!(scheme, Some("http" | "https")) {
+        problems.push(format!("{name} must be an http(s) URL with a host"));
+        return;
+    }
+    if authority.as_str().contains('@') {
+        problems.push(format!("{name} must not contain userinfo credentials"));
+        return;
+    }
+    if !matches!(uri.path(), "" | "/") || uri.query().is_some() {
+        problems.push(format!(
+            "{name} must be a bare origin (scheme://host[:port]) without path or query"
+        ));
         return;
     }
     if require_https && scheme != Some("https") {
@@ -1466,11 +1548,16 @@ fn check_origin(name: &str, value: &str, require_https: bool, problems: &mut Vec
     }
 }
 
-/// Validates that `value` is an absolute `http(s)` URL.
-fn check_http_url(name: &str, value: &str, problems: &mut Vec<String>) {
+/// Validates that `value` is an absolute `http(s)` URL (enforcing `https` when `require_https` is true).
+fn check_http_url(name: &str, value: &str, require_https: bool, problems: &mut Vec<String>) {
     match value.parse::<http::Uri>() {
         Ok(uri)
-            if matches!(uri.scheme_str(), Some("http" | "https")) && uri.authority().is_some() => {}
+            if matches!(uri.scheme_str(), Some("http" | "https")) && uri.authority().is_some() =>
+        {
+            if require_https && uri.scheme_str() != Some("https") {
+                problems.push(format!("{name} must use https in production"));
+            }
+        }
         _ => problems.push(format!("{name} must be an absolute http(s) URL")),
     }
 }
@@ -1543,6 +1630,10 @@ mod tests {
                 "https://iam.example.com".to_owned(),
             ),
             ("MAIL_PROVIDER".to_owned(), "smtp".to_owned()),
+            (
+                "KORGAN__MAIL__SMTP__TLS".to_owned(),
+                "starttls".to_owned(),
+            ),
         ]);
         env
     }

@@ -95,7 +95,12 @@ impl TryFrom<UserRow> for User {
         let role = match row.role.as_str() {
             "superadmin" => UserRole::Superadmin,
             "admin" => UserRole::Admin,
-            _ => UserRole::User,
+            "user" => UserRole::User,
+            other => {
+                return Err(PortError::database(format!(
+                    "unknown user role in database: '{other}'"
+                )));
+            }
         };
 
         let failed_login_attempts =

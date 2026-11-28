@@ -292,8 +292,8 @@ impl UserRepository for PostgresUserRepository {
             .await
             .map_err(|e| PortError::database(format!("failed to begin transaction: {e}")))?;
 
-        // 1. Update user password hash
-        sqlx::query!(
+        // 1. Update user password hash and verify user exists before writing history
+        let updated = sqlx::query!(
             r#"
             UPDATE users SET
                 password_hash = $2,
@@ -307,6 +307,10 @@ impl UserRepository for PostgresUserRepository {
         .execute(&mut *tx)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "update password hash"))?;
+
+        if updated.rows_affected() == 0 {
+            return Err(PortError::not_found("user"));
+        }
 
         // 2. Append new hash to password_history
         sqlx::query!(
@@ -329,7 +333,7 @@ impl UserRepository for PostgresUserRepository {
         .await
         .map_err(|e| Self::map_sqlx_error(e, "insert password history"))?;
 
-        // 3. Prune old history entries beyond configured retention depth
+        // 3. Prune old history entries beyond configured retention depth (deterministic tie-break on UUIDv7 id)
         sqlx::query!(
             r#"
             DELETE FROM password_history
@@ -337,7 +341,7 @@ impl UserRepository for PostgresUserRepository {
               AND id NOT IN (
                   SELECT id FROM password_history
                   WHERE user_id = $1
-                  ORDER BY created_at DESC
+                  ORDER BY created_at DESC, id DESC
                   LIMIT $2
               )
             "#,
@@ -547,6 +551,27 @@ impl UserRepository for PostgresUserRepository {
             PortError::database(format!("failed to begin enable_mfa transaction: {e}"))
         })?;
 
+        // Lock parent `users` row FIRST (consistent `users -> user_mfa` lock ordering
+        // prevents deadlocks with concurrent account lifecycle updates).
+        let user_result = sqlx::query(
+            r#"
+            UPDATE users SET
+                mfa_enabled = true,
+                updated_at = $2
+            WHERE id = $1
+              AND status = 'active'
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: update users.mfa_enabled"))?;
+
+        if user_result.rows_affected() == 0 {
+            return Err(PortError::not_found("user"));
+        }
+
         sqlx::query(
             r#"
             INSERT INTO user_mfa (
@@ -580,24 +605,6 @@ impl UserRepository for PostgresUserRepository {
         .await
         .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: upsert user_mfa"))?;
 
-        let user_result = sqlx::query(
-            r#"
-            UPDATE users SET
-                mfa_enabled = true,
-                updated_at = $2
-            WHERE id = $1
-            "#,
-        )
-        .bind(user_uuid)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: update users.mfa_enabled"))?;
-
-        if user_result.rows_affected() == 0 {
-            return Err(PortError::not_found("user"));
-        }
-
         tx.commit().await.map_err(|e| {
             PortError::database(format!("failed to commit enable_mfa transaction: {e}"))
         })?;
@@ -614,18 +621,8 @@ impl UserRepository for PostgresUserRepository {
             PortError::database(format!("failed to begin delete_mfa transaction: {e}"))
         })?;
 
-        sqlx::query!(
-            r#"
-            DELETE FROM user_mfa
-            WHERE user_id = $1
-            "#,
-            user_uuid
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "delete user_mfa record"))?;
-
-        sqlx::query!(
+        // Lock parent `users` row FIRST to preserve canonical `users -> user_mfa` lock ordering.
+        let updated = sqlx::query!(
             r#"
             UPDATE users SET
                 mfa_enabled = false,
@@ -638,6 +635,21 @@ impl UserRepository for PostgresUserRepository {
         .execute(&mut *tx)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "disable user mfa_enabled flag"))?;
+
+        if updated.rows_affected() == 0 {
+            return Err(PortError::not_found("user"));
+        }
+
+        sqlx::query!(
+            r#"
+            DELETE FROM user_mfa
+            WHERE user_id = $1
+            "#,
+            user_uuid
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "delete user_mfa record"))?;
 
         tx.commit().await.map_err(|e| {
             PortError::database(format!("failed to commit delete_mfa transaction: {e}"))
@@ -659,7 +671,9 @@ impl UserRepository for PostgresUserRepository {
             UPDATE user_mfa
             SET backup_code_hashes = array_remove(backup_code_hashes, $2),
                 updated_at = NOW()
-            WHERE user_id = $1 AND $2 = ANY(backup_code_hashes)
+            WHERE user_id = $1
+              AND verified_at IS NOT NULL
+              AND $2 = ANY(backup_code_hashes)
             "#,
         )
         .bind(user_uuid)
@@ -692,9 +706,9 @@ impl UserRepository for PostgresUserRepository {
             r#"
             UPDATE users
             SET
-                failed_login_attempts = failed_login_attempts + 1,
+                failed_login_attempts = LEAST(failed_login_attempts + 1, 32767)::smallint,
                 locked_until = CASE
-                    WHEN failed_login_attempts + 1 >= $2 THEN $3
+                    WHEN LEAST(failed_login_attempts + 1, 32767) >= $2 THEN $3
                     ELSE locked_until
                 END,
                 updated_at = $4
@@ -813,8 +827,11 @@ impl UserRepository for PostgresUserRepository {
                 WHERE id IN (
                     SELECT id FROM users
                     WHERE status = 'unverified' AND created_at < $1
+                    ORDER BY created_at ASC
                     LIMIT $2
+                    FOR UPDATE SKIP LOCKED
                 )
+                  AND status = 'unverified'
                 RETURNING id
             )
             SELECT count(*) FROM deleted
@@ -923,14 +940,22 @@ impl UserRepository for PostgresUserRepository {
         &self,
         user_id: &UserId,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, PortError> {
+    ) -> Result<Option<Vec<crate::domain::value_objects::SessionId>>, PortError> {
         let mut conn = self.conn().await?;
         let user_uuid = user_id.to_uuid();
         let anon_email = format!("deleted-{user_uuid}@anonymized.invalid");
 
-        // Atomically verify due status, anonymize PII on `users`, and purge
-        // credential/link tables while preserving immutable `audit_logs`.
-        let res = sqlx::query(
+        #[derive(sqlx::FromRow)]
+        struct PurgeOutcomeRow {
+            target_id: Option<uuid::Uuid>,
+            session_ids: Vec<uuid::Uuid>,
+            active_count: i64,
+        }
+
+        // Atomically verify due status, anonymize PII on `users`, and purge ALL
+        // credential, link, AND `sessions` (IP/User-Agent/device PII) rows in a
+        // single statement while preserving immutable `audit_logs`.
+        let row = sqlx::query_as::<_, PurgeOutcomeRow>(
             r#"
             WITH target AS (
                 UPDATE users
@@ -949,6 +974,11 @@ impl UserRepository for PostgresUserRepository {
                   AND deletion_scheduled_at <= $3
                 RETURNING id
             ),
+            del_sessions AS (
+                DELETE FROM sessions
+                WHERE user_id IN (SELECT id FROM target)
+                RETURNING id, (revoked_at IS NULL AND is_replaced = false) AS was_active
+            ),
             del_mfa AS (
                 DELETE FROM user_mfa WHERE user_id IN (SELECT id FROM target)
             ),
@@ -961,17 +991,38 @@ impl UserRepository for PostgresUserRepository {
             del_pw_history AS (
                 DELETE FROM password_history WHERE user_id IN (SELECT id FROM target)
             )
-            SELECT id FROM target
+            SELECT
+                (SELECT id FROM target) AS target_id,
+                ARRAY(SELECT id FROM del_sessions) AS session_ids,
+                COALESCE((SELECT count(*) FROM del_sessions WHERE was_active), 0)::bigint AS active_count
             "#,
         )
         .bind(user_uuid)
         .bind(anon_email)
         .bind(now)
-        .fetch_optional(&mut *conn)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|e| Self::map_sqlx_error(e, "anonymize_and_purge_user"))?;
 
-        Ok(res.is_some())
+        let Some(_target) = row.target_id else {
+            return Ok(None);
+        };
+
+        let active_u64 = u64::try_from(row.active_count).unwrap_or(0);
+        if active_u64 > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            metrics::gauge!("korgan_active_sessions_gauge").decrement(active_u64 as f64);
+        }
+
+        let purged_ids = row
+            .session_ids
+            .into_iter()
+            .map(|id| {
+                crate::domain::value_objects::SessionId::from_uuid(id).map_err(PortError::database)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Some(purged_ids))
     }
 
     async fn has_admin_user(&self) -> Result<bool, PortError> {

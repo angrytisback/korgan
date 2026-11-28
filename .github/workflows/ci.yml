@@ -51,6 +51,9 @@ jobs:
       - name: Verify Hexagonal boundaries & Zero-Panic guarantee
         run: python3 scripts/check_boundaries.py
 
+      - name: Fuzz targets still compile against the current API
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml
+
   msrv:
     name: Minimum Supported Rust Version (1.94)
     runs-on: ubuntu-latest

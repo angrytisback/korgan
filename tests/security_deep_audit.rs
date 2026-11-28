@@ -1027,6 +1027,30 @@ async fn gdpr_self_deletion_cancel_export_and_gc_lifecycle() -> TestResult {
         amr: smallvec![Cow::Borrowed("pwd")],
     })?;
 
+    // 0. Export is a Step-Up operation: a stale auth_time must be rejected with 403.
+    let stale_export_token = signer.sign_access_token(&AccessTokenClaims {
+        sub: user.id,
+        sid: session.id,
+        iss: Cow::Owned(settings.auth.issuer.clone()),
+        aud: Cow::Owned(settings.auth.audience.clone()),
+        exp: now + 900,
+        iat: now,
+        jti: uuid::Uuid::now_v7().to_string(),
+        auth_time: now - 3_600,
+        amr: smallvec![Cow::Borrowed("pwd")],
+    })?;
+    let stale_export_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/users/me/export")
+                .header(AUTHORIZATION, format!("Bearer {stale_export_token}"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(stale_export_res.status(), StatusCode::FORBIDDEN);
+
     // 1. Export personal data
     let export_res = app
         .clone()

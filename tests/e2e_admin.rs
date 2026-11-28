@@ -718,6 +718,7 @@ struct TestContext {
     app: Router,
     user_repo: Arc<AdminTestUserRepo>,
     session_repo: Arc<AdminTestSessionRepo>,
+    audit_repo: Arc<AdminTestAuditRepo>,
     token_signer: Arc<Ed25519JwtService>,
 }
 
@@ -786,7 +787,7 @@ async fn setup_app() -> TestResult<TestContext> {
         settings,
         user_repo.clone(),
         session_repo.clone(),
-        audit_repo,
+        audit_repo.clone(),
         oauth_account_repo,
         passkey_repo,
         token_store,
@@ -810,6 +811,7 @@ async fn setup_app() -> TestResult<TestContext> {
         app,
         user_repo,
         session_repo,
+        audit_repo,
         token_signer,
     })
 }
@@ -974,7 +976,32 @@ async fn test_rbac_and_admin_backoffice_flow() -> TestResult {
 
     let res = send_request(&ctx.app, req).await?;
     assert_eq!(res.status(), StatusCode::OK);
+    let ban_request_id = res
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .ok_or("response must echo x-request-id")?;
     let ban_val: serde_json::Value = json_body(res).await?;
+
+    // The ban's audit record must carry the real request metadata (correlation id and
+    // caller address), not a fresh random id with no network context.
+    {
+        let logs = ctx
+            .audit_repo
+            .logs
+            .lock()
+            .map_err(|e| format!("mutex lock error: {e}"))?;
+        let ban_log = logs
+            .iter()
+            .find(|l| l.event_type == "USER_BANNED" && l.user_id == Some(normal_user_id))
+            .ok_or("missing USER_BANNED audit entry")?;
+        assert_eq!(ban_log.request_id.to_string(), ban_request_id);
+        assert!(
+            ban_log.actor_ip.is_some(),
+            "audit entry must record the caller IP"
+        );
+    }
     assert_eq!(ban_val["status"], "suspended");
     assert_eq!(ban_val["banned"], true);
 

@@ -20,6 +20,14 @@ struct JwtHeader {
     typ: Option<String>,
     #[serde(default)]
     kid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crit: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct OptionalNbfClaim {
+    #[serde(default)]
+    nbf: Option<i64>,
 }
 
 /// Asymmetric Ed25519 JWT service implementing [`TokenSigner`].
@@ -49,6 +57,7 @@ impl Ed25519JwtService {
             alg: "EdDSA".to_string(),
             typ: Some("at+jwt".to_string()),
             kid: Some(kid.to_string()),
+            crit: None,
         };
         match serde_json::to_vec(&header) {
             Ok(json) => BASE64_URL_SAFE_NO_PAD.encode(&json),
@@ -241,6 +250,12 @@ impl TokenSigner for Ed25519JwtService {
         let header: JwtHeader = serde_json::from_slice(&header_bytes)
             .map_err(|e| PortError::security(format!("invalid JWT header JSON: {e}")))?;
 
+        if header.crit.is_some() {
+            return Err(PortError::security(
+                "unsupported critical JWS header extension ('crit')",
+            ));
+        }
+
         if header.alg != "EdDSA" {
             return Err(PortError::security(format!(
                 "unsupported JWT alg '{}', expected 'EdDSA'",
@@ -297,6 +312,9 @@ impl TokenSigner for Ed25519JwtService {
             .decode(payload_b64)
             .map_err(|e| PortError::security(format!("invalid JWT payload base64url: {e}")))?;
 
+        let nbf_check: OptionalNbfClaim = serde_json::from_slice(&payload_bytes)
+            .map_err(|e| PortError::security(format!("invalid JWT claims payload: {e}")))?;
+
         let claims: AccessTokenClaims = serde_json::from_slice(&payload_bytes)
             .map_err(|e| PortError::security(format!("invalid JWT claims payload: {e}")))?;
 
@@ -318,7 +336,15 @@ impl TokenSigner for Ed25519JwtService {
         }
 
         let now = Utc::now();
-        if claims.iat > now.timestamp() + 60 {
+        let now_ts = now.timestamp();
+        if let Some(nbf) = nbf_check.nbf
+            && nbf > now_ts.saturating_add(60)
+        {
+            return Err(PortError::security(
+                "JWT is not yet valid (nbf clock drift exceeded)",
+            ));
+        }
+        if claims.iat > now_ts.saturating_add(60) {
             return Err(PortError::security(
                 "JWT issued in the future (iat clock drift exceeded)",
             ));
@@ -328,14 +354,14 @@ impl TokenSigner for Ed25519JwtService {
                 "missing or invalid JWT auth_time ('auth_time')",
             ));
         }
-        if claims.auth_time > now.timestamp() + 60 {
+        if claims.auth_time > now_ts.saturating_add(60) {
             return Err(PortError::security(
                 "JWT auth_time in the future (auth_time clock drift exceeded)",
             ));
         }
-        if claims.auth_time > claims.iat + 60 {
+        if claims.auth_time > claims.iat.saturating_add(60) {
             return Err(PortError::security(
-                "invalid JWT auth_time: auth_time cannot be greater than iat",
+                "invalid JWT auth_time: auth_time exceeds iat beyond clock skew tolerance",
             ));
         }
         for method in &claims.amr {

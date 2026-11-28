@@ -1,5 +1,6 @@
 //! Administratively ban user use case.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -53,6 +54,23 @@ impl BanUserUseCase {
     /// Returns [`AppError::NotFound`] if the user does not exist,
     /// [`AppError::Validation`] on invalid input, or [`AppError::Internal`].
     pub async fn execute(&self, cmd: BanUserCommand) -> Result<BanUserResult, AppError> {
+        self.execute_with_context(cmd, None, None, RequestId::new())
+            .await
+    }
+
+    /// Administratively bans the user while recording caller network metadata and request correlation ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`], [`AppError::Forbidden`], [`AppError::Conflict`],
+    /// [`AppError::Validation`], or [`AppError::Internal`].
+    pub async fn execute_with_context(
+        &self,
+        cmd: BanUserCommand,
+        actor_ip: Option<IpAddr>,
+        user_agent: Option<String>,
+        request_id: RequestId,
+    ) -> Result<BanUserResult, AppError> {
         cmd.validate()?;
 
         let user = self
@@ -87,9 +105,9 @@ impl BanUserUseCase {
 
         let audit = AuditLog::new(
             Some(cmd.user_id),
-            None,
-            None,
-            RequestId::new(),
+            actor_ip,
+            user_agent,
+            request_id,
             "USER_BANNED",
             AuditEventStatus::Success,
             serde_json::Value::Object(metadata),

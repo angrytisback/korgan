@@ -1,5 +1,6 @@
 //! Administratively unban user use case.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use chrono::Utc;
@@ -42,6 +43,23 @@ impl UnbanUserUseCase {
     /// Returns [`AppError::NotFound`] if the user does not exist,
     /// [`AppError::Validation`] on invalid input, or [`AppError::Internal`].
     pub async fn execute(&self, cmd: UnbanUserCommand) -> Result<UnbanUserResult, AppError> {
+        self.execute_with_context(cmd, None, None, RequestId::new())
+            .await
+    }
+
+    /// Restores a suspended user to active status while recording caller network metadata and request correlation ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NotFound`], [`AppError::Forbidden`], [`AppError::Conflict`],
+    /// [`AppError::Validation`], or [`AppError::Internal`].
+    pub async fn execute_with_context(
+        &self,
+        cmd: UnbanUserCommand,
+        actor_ip: Option<IpAddr>,
+        user_agent: Option<String>,
+        request_id: RequestId,
+    ) -> Result<UnbanUserResult, AppError> {
         cmd.validate()?;
 
         let mut user = self
@@ -76,9 +94,9 @@ impl UnbanUserUseCase {
 
         let audit = AuditLog::new(
             Some(cmd.user_id),
-            None,
-            None,
-            RequestId::new(),
+            actor_ip,
+            user_agent,
+            request_id,
             "USER_UNBANNED",
             AuditEventStatus::Success,
             serde_json::Value::Object(metadata),

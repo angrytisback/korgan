@@ -4,6 +4,7 @@ use qrcode::QrCode;
 use qrcode::render::svg;
 use rand::Rng;
 use totp_rs::{Algorithm, Totp};
+use zeroize::Zeroizing;
 
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::errors::PortError;
@@ -50,12 +51,14 @@ impl TotpService for Rfc6238TotpService {
         )
         .map_err(|e| PortError::crypto(format!("failed to create TOTP instance: {e}")))?;
 
-        let url = totp
-            .to_url()
-            .map_err(|e| PortError::crypto(format!("failed to encode TOTP URL: {e}")))?;
+        let url = Zeroizing::new(
+            totp.to_url()
+                .map_err(|e| PortError::crypto(format!("failed to encode TOTP URL: {e}")))?,
+        );
 
         let qr = QrCode::new(url.as_bytes())
             .map_err(|e| PortError::crypto(format!("failed to generate QR code: {e}")))?;
+        drop(url);
 
         let svg = qr.render::<svg::Color>().build();
         Ok(svg)

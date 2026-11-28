@@ -149,10 +149,10 @@ impl AuthTokensResponse {
     /// Builds a JSON response payload, stripping raw tokens when `cookie_mode` is `true`.
     #[inline]
     #[must_use]
-    pub fn from_result(res: AuthTokensResult, cookie_mode: bool) -> Self {
+    pub fn from_result(mut res: AuthTokensResult, cookie_mode: bool) -> Self {
         Self {
-            access_token: (!cookie_mode).then_some(res.access_token),
-            refresh_token: (!cookie_mode).then_some(res.refresh_token),
+            access_token: (!cookie_mode).then_some(std::mem::take(&mut res.access_token)),
+            refresh_token: (!cookie_mode).then_some(std::mem::take(&mut res.refresh_token)),
             token_type: res.token_type,
             expires_in: res.expires_in,
             session_id: res.session_id.to_string(),
@@ -181,9 +181,9 @@ pub struct MfaChallengeResponse {
 
 impl From<MfaChallengeResult> for MfaChallengeResponse {
     #[inline]
-    fn from(res: MfaChallengeResult) -> Self {
+    fn from(mut res: MfaChallengeResult) -> Self {
         Self {
-            mfa_ticket: res.mfa_ticket,
+            mfa_ticket: std::mem::take(&mut res.mfa_ticket),
             expires_in_secs: res.expires_in_secs,
         }
     }

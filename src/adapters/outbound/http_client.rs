@@ -9,13 +9,61 @@ use crate::ports::errors::PortError;
 /// Maximum allowed response body size for outbound HTTP requests (64 KB).
 pub const MAX_OUTBOUND_RESPONSE_BYTES: usize = 64 * 1024;
 
+/// Maximum length of sanitized upstream error snippets included in diagnostics.
+const MAX_ERROR_SNIPPET_CHARS: usize = 256;
+
+/// Case-insensitively checks whether `url` uses the `https://` scheme.
+#[inline]
+#[must_use]
+pub fn is_https_url(url: &str) -> bool {
+    url.trim()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+}
+
+/// Truncates and strips control characters from an upstream error response body
+/// so untrusted 64 KB payloads or log-forging sequences never enter error logs.
+#[must_use]
+pub fn sanitize_upstream_error_body(bytes: &[u8]) -> String {
+    let lossy = String::from_utf8_lossy(bytes);
+    let mut sanitized = String::with_capacity(lossy.len().min(MAX_ERROR_SNIPPET_CHARS + 16));
+    let mut count = 0usize;
+    let mut truncated = false;
+
+    for ch in lossy.chars() {
+        if count >= MAX_ERROR_SNIPPET_CHARS {
+            truncated = true;
+            break;
+        }
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                sanitized.push(' ');
+                count += 1;
+            }
+        } else {
+            sanitized.push(ch);
+            count += 1;
+        }
+    }
+
+    let trimmed = sanitized.trim().to_owned();
+    if truncated {
+        format!("{trimmed}...[truncated]")
+    } else {
+        trimmed
+    }
+}
+
 /// Constructs a hardened [`reqwest::ClientBuilder`] with strict timeouts, no redirects,
-/// and HTTPS enforcement.
+/// bounded connection pooling, TLS >= 1.2, and HTTPS enforcement.
 pub fn create_hardened_client_builder(allow_http: bool) -> reqwest::ClientBuilder {
     #[allow(unused_mut)]
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(5))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .redirect(reqwest::redirect::Policy::none());
 
     #[cfg(not(test))]

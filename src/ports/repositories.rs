@@ -252,15 +252,19 @@ pub trait UserRepository: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// Permanently anonymizes PII and purges authentication factors for a user
-    /// whose deletion grace period has elapsed (`status = 'pending_deletion'`
-    /// and `deletion_scheduled_at <= now`), preserving immutable audit log
-    /// referential integrity.
+    /// Permanently anonymizes PII and purges authentication factors and session
+    /// records for a user whose deletion grace period has elapsed
+    /// (`status = 'pending_deletion'` and `deletion_scheduled_at <= now`),
+    /// preserving immutable audit log referential integrity.
+    ///
+    /// Returns `Ok(Some(purged_session_ids))` when the user was eligible and
+    /// atomically anonymized, or `Ok(None)` if the user does not exist or deletion
+    /// was cancelled / not yet due.
     async fn anonymize_and_purge_user(
         &self,
         user_id: &UserId,
         now: DateTime<Utc>,
-    ) -> Result<bool, PortError> {
+    ) -> Result<Option<Vec<SessionId>>, PortError> {
         match self.find_by_id(user_id).await? {
             Some(mut user)
                 if user.status == AccountStatus::PendingDeletion
@@ -275,13 +279,15 @@ pub trait UserRepository: Send + Sync + 'static {
                 user.username = None;
                 user.password_hash = None;
                 user.mfa_enabled = false;
+                user.failed_login_attempts = 0;
+                user.locked_until = None;
                 user.status = AccountStatus::Deactivated;
                 user.deletion_scheduled_at = None;
                 user.updated_at = now;
                 self.update(&user).await?;
-                Ok(true)
+                Ok(Some(Vec::new()))
             }
-            _ => Ok(false),
+            _ => Ok(None),
         }
     }
 
@@ -334,6 +340,13 @@ pub trait SessionRepository: Send + Sync + 'static {
     async fn update(&self, session: &Session) -> Result<(), PortError>;
 
     /// Revokes a single session by its identifier alone.
+    ///
+    /// # Security
+    ///
+    /// Performs **no ownership check**: a caller that derives `id` from client input
+    /// would let any user revoke any other user's session (IDOR/BOLA). Use
+    /// [`Self::revoke_by_id_and_user_id`] for user-initiated revocation; this method is
+    /// reserved for trusted internal flows that already hold the owning user's identity.
     async fn revoke_by_id(&self, id: &SessionId, reason: &str) -> Result<(), PortError>;
 
     /// Revokes a single session by its identifier and owner user ID (defense-in-depth against IDOR/BOLA).

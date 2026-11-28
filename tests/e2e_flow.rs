@@ -1029,6 +1029,24 @@ async fn test_full_user_lifecycle_and_replay_detection() -> TestResult {
         .map_err(|e| format!("failed to construct TOTP: {e}"))?;
     let totp_code = totp.generate_current().to_string();
 
+    // A second, password-only session on another device (must die when MFA is enabled).
+    let other_device_res = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/auth/login")
+            .header(CONTENT_TYPE, "application/json")
+            .header("X-Client-Type", "mobile")
+            .body(Body::from(serde_json::to_vec(&login_payload)?))?,
+    )
+    .await?;
+    assert_eq!(other_device_res.status(), StatusCode::OK);
+    let other_device: serde_json::Value = json_body(other_device_res).await?;
+    let other_device_token = other_device["access_token"]
+        .as_str()
+        .ok_or("missing other-device access token")?
+        .to_owned();
+
     // =======================================================================
     // 6. ENABLE MFA
     // =======================================================================
@@ -1047,6 +1065,33 @@ async fn test_full_user_lifecycle_and_replay_detection() -> TestResult {
         .as_array()
         .ok_or("missing backup codes")?;
     assert_eq!(backup_codes.len(), 10);
+
+    // Enabling MFA revoked the pre-existing password-only session on the other device...
+    let other_after_enable = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/users/me")
+            .header(AUTHORIZATION, format!("Bearer {other_device_token}"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(
+        other_after_enable.status(),
+        StatusCode::UNAUTHORIZED,
+        "enabling MFA must revoke other password-only sessions"
+    );
+    // ...but the session that enabled it stays valid.
+    let current_after_enable = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/users/me")
+            .header(AUTHORIZATION, format!("Bearer {access_token_1}"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(current_after_enable.status(), StatusCode::OK);
 
     // =======================================================================
     // 7. LOGOUT
@@ -1227,6 +1272,97 @@ async fn test_full_user_lifecycle_and_replay_detection() -> TestResult {
 
     let me_revoked_res = send_request(&ctx.app, me_revoked_req).await?;
     assert_eq!(me_revoked_res.status(), StatusCode::UNAUTHORIZED);
+
+    // =======================================================================
+    // 12. DISABLING MFA REVOKES EVERY OTHER SESSION (but keeps the current one)
+    // =======================================================================
+    // Two fresh MFA-backed sessions (A, B), each completed with a one-time backup code.
+    let mut mfa_sessions: Vec<String> = Vec::new();
+    for idx in 0..2 {
+        let challenge_res = send_request(
+            &ctx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/login")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&login_payload)?))?,
+        )
+        .await?;
+        assert_eq!(challenge_res.status(), StatusCode::OK);
+        let challenge: serde_json::Value = json_body(challenge_res).await?;
+        let ticket = challenge["mfa_ticket"].as_str().ok_or("missing ticket")?;
+        let backup = backup_codes
+            .get(idx)
+            .and_then(serde_json::Value::as_str)
+            .ok_or("missing backup code")?;
+        let verified_res = send_request(
+            &ctx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/auth/mfa/verify")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&serde_json::json!({
+                    "mfa_ticket": ticket,
+                    "code": backup
+                }))?))?,
+        )
+        .await?;
+        assert_eq!(verified_res.status(), StatusCode::OK);
+        let verified: serde_json::Value = json_body(verified_res).await?;
+        mfa_sessions.push(
+            verified["access_token"]
+                .as_str()
+                .ok_or("missing access token")?
+                .to_owned(),
+        );
+    }
+    let (token_a, token_b) = match mfa_sessions.as_slice() {
+        [a, b] => (a.as_str(), b.as_str()),
+        _ => return Err("expected two sessions".into()),
+    };
+
+    let disable_res = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/mfa/disable")
+            .header(AUTHORIZATION, format!("Bearer {token_a}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&serde_json::json!({
+                "current_password": "CarolPassword123!"
+            }))?))?,
+    )
+    .await?;
+    assert_eq!(disable_res.status(), StatusCode::OK);
+
+    let me_b = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/users/me")
+            .header(AUTHORIZATION, format!("Bearer {token_b}"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(
+        me_b.status(),
+        StatusCode::UNAUTHORIZED,
+        "the other session must be revoked when MFA is disabled"
+    );
+    let me_a = send_request(
+        &ctx.app,
+        Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/users/me")
+            .header(AUTHORIZATION, format!("Bearer {token_a}"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(
+        me_a.status(),
+        StatusCode::OK,
+        "the session that disabled MFA must stay signed in"
+    );
 
     Ok(())
 }

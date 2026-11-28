@@ -28,7 +28,7 @@ use korgan::application::error::AppError;
 use korgan::application::use_cases::RegisterUserUseCase;
 use korgan::application::use_cases::mfa::enable::EnableTotpUseCase;
 use korgan::application::workers::EventBus;
-use korgan::domain::entities::{AuditEventStatus, AuditLog, User, UserMfa};
+use korgan::domain::entities::{AccountStatus, AuditEventStatus, AuditLog, User, UserMfa};
 use korgan::domain::value_objects::*;
 use korgan::ports::cache::TokenStore;
 use korgan::ports::errors::PortError;
@@ -1115,8 +1115,11 @@ async fn test_vuln09_mfa_enablement_atomicity_with_injected_failures() -> TestRe
 async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
     use korgan::adapters::outbound::postgres::PostgresUserRepository;
 
-    let db_url = "postgres://korgan:korgan_dev_password@localhost:5432/korgan";
-    let pool = match PgPool::connect(db_url).await {
+    let Ok(db_url) = std::env::var("KORGAN_TEST_DATABASE_URL") else {
+        eprintln!("Skipping live postgres test: KORGAN_TEST_DATABASE_URL is not set");
+        return Ok(());
+    };
+    let pool = match PgPool::connect(&db_url).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Skipping live postgres test: {e}");
@@ -1133,6 +1136,7 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
     let mut user = User::new(email, None, dummy_hash);
     user.id = user_id;
     user.mfa_enabled = false;
+    user.status = AccountStatus::Active;
 
     // Insert user into real PostgreSQL
     repo.create(&user).await?;
@@ -1163,6 +1167,31 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
         "Rollback failed: ghost user_mfa row was persisted!"
     );
 
+    // STEP A2: a non-active (suspended) account must not be able to enable MFA.
+    let mut suspended = User::new(
+        EmailAddress::parse(format!("pg_mfa_susp_{}@example.com", uuid::Uuid::now_v7()))?,
+        None,
+        PasswordHash::new("$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgqlndPqnRMg")?,
+    );
+    suspended.status = AccountStatus::Suspended;
+    let suspended_id = suspended.id;
+    repo.create(&suspended).await?;
+    let suspended_mfa = UserMfa::new(
+        suspended_id,
+        b"suspended_secret".to_vec(),
+        vec![0u8; 12],
+        vec!["hash1".to_string()],
+    );
+    assert!(
+        repo.enable_mfa(&suspended_mfa).await.is_err(),
+        "enable_mfa on a suspended account must fail"
+    );
+    assert!(repo.find_mfa(&suspended_id).await?.is_none());
+    let _ = sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(suspended_id.to_uuid())
+        .execute(&pool)
+        .await;
+
     // STEP B: Normal enable_mfa on existing user succeeds atomically
     repo.enable_mfa(&mfa).await?;
 
@@ -1192,8 +1221,11 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
 async fn test_vuln09_real_postgres_injected_trigger_failure_rollback() -> TestResult {
     use korgan::adapters::outbound::postgres::PostgresUserRepository;
 
-    let db_url = "postgres://korgan:korgan_dev_password@localhost:5432/korgan";
-    let pool = match PgPool::connect(db_url).await {
+    let Ok(db_url) = std::env::var("KORGAN_TEST_DATABASE_URL") else {
+        eprintln!("Skipping live postgres test: KORGAN_TEST_DATABASE_URL is not set");
+        return Ok(());
+    };
+    let pool = match PgPool::connect(&db_url).await {
         Ok(p) => p,
         Err(e) => {
             eprintln!("Skipping live postgres test: {e}");
