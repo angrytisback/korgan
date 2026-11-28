@@ -659,15 +659,6 @@ impl PasskeyRepository for E2ePasskeyRepo {
         Ok(list)
     }
 
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError> {
-        let mut passkeys = self
-            .passkeys
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        passkeys.remove(id);
-        Ok(())
-    }
-
     async fn delete_by_id_and_user_id(
         &self,
         id: &PasskeyId,

@@ -422,9 +422,6 @@ impl PasskeyRepository for CliTestPasskeyRepo {
     async fn list_by_user_id(&self, _uid: &UserId) -> Result<Vec<Passkey>, PortError> {
         Ok(Vec::new())
     }
-    async fn delete_by_id(&self, _pid: &PasskeyId) -> Result<(), PortError> {
-        Ok(())
-    }
     async fn delete_by_id_and_user_id(
         &self,
         _pid: &PasskeyId,

@@ -501,9 +501,6 @@ pub trait PasskeyRepository: Send + Sync + 'static {
     /// Retrieves all passkeys registered for a given [`UserId`].
     async fn list_by_user_id(&self, user_id: &UserId) -> Result<Vec<Passkey>, PortError>;
 
-    /// Deletes a passkey by its [`PasskeyId`].
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError>;
-
     /// Deletes a passkey credential ensuring strict user ownership (defense-in-depth against IDOR/BOLA).
     async fn delete_by_id_and_user_id(
         &self,

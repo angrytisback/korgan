@@ -21,6 +21,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
+use chrono::{DateTime, Utc};
 use config::{Config, Environment, File, FileFormat};
 use ed25519_dalek::pkcs8::{DecodePrivateKey, DecodePublicKey};
 use ed25519_dalek::{SigningKey, VerifyingKey};
@@ -376,6 +377,11 @@ pub struct PreviousEd25519PublicKey {
     pub kid: String,
     /// SubjectPublicKeyInfo PEM (`-----BEGIN PUBLIC KEY-----...`) or raw 32-byte Base64/Base64URL public key.
     pub public_key_pem: String,
+    /// Optional UTC expiration timestamp after which this retired key is neither
+    /// published in JWKS nor accepted for JWT verification.
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for PreviousEd25519PublicKey {
@@ -407,6 +413,9 @@ pub struct CryptoSettings {
     /// Retired Ed25519 public verifying keys for zero-downtime JWKS rotation.
     #[serde(default, deserialize_with = "deserialize_previous_ed25519_keys")]
     pub previous_ed25519_public_keys: Vec<PreviousEd25519PublicKey>,
+    /// Maximum retention window (in seconds) for retired JWKS verifying keys (default: 7 days, max: 30 days).
+    #[serde(default = "default_retired_key_max_ttl_secs")]
+    pub retired_key_max_ttl_secs: u64,
     /// Base64 encoded 32-byte AES-256-GCM master key.
     pub aes_master_key: SecretString,
 }
@@ -414,6 +423,13 @@ pub struct CryptoSettings {
 const fn default_argon2_max_concurrency() -> usize {
     16
 }
+
+const fn default_retired_key_max_ttl_secs() -> u64 {
+    7 * 24 * 3600
+}
+
+/// Decoded retired Ed25519 verifying key with its `kid` and optional expiration.
+pub type DecodedRetiredEd25519Key = (String, VerifyingKey, Option<DateTime<Utc>>);
 
 impl CryptoSettings {
     /// Returns the Ed25519 PEM with literal `\n` escape sequences expanded.
@@ -437,7 +453,7 @@ impl CryptoSettings {
     /// collides with the active `ed25519_key_id`, or contains invalid key bytes.
     pub fn decode_previous_ed25519_public_keys(
         &self,
-    ) -> Result<Vec<(String, VerifyingKey)>, String> {
+    ) -> Result<Vec<DecodedRetiredEd25519Key>, String> {
         let mut seen_kids = HashSet::with_capacity(self.previous_ed25519_public_keys.len() + 1);
         seen_kids.insert(self.ed25519_key_id.as_str());
 
@@ -486,7 +502,7 @@ impl CryptoSettings {
                 })?
             };
 
-            decoded.push((kid.to_owned(), verifying_key));
+            decoded.push((kid.to_owned(), verifying_key, entry.expires_at));
         }
         Ok(decoded)
     }
@@ -1002,6 +1018,13 @@ impl Settings {
                     .to_owned(),
             );
         }
+        if crypto.retired_key_max_ttl_secs < 60 || crypto.retired_key_max_ttl_secs > 30 * 24 * 3600
+        {
+            problems.push(
+                "crypto.retired_key_max_ttl_secs must be between 60 and 2592000 (30 days)"
+                    .to_owned(),
+            );
+        }
         if let Err(problem) = crypto.decode_previous_ed25519_public_keys() {
             problems.push(problem);
         }
@@ -1495,6 +1518,7 @@ where
                 items.push(PreviousEd25519PublicKey {
                     kid: kid.trim().to_owned(),
                     public_key_pem: key.trim().to_owned(),
+                    expires_at: None,
                 });
             }
             Ok(items)

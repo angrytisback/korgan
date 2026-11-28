@@ -165,24 +165,6 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         rows.into_iter().map(Passkey::try_from).collect()
     }
 
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError> {
-        let mut conn = self.conn().await?;
-        let id_uuid = id.as_uuid();
-
-        sqlx::query!(
-            r#"
-            DELETE FROM passkeys
-            WHERE id = $1
-            "#,
-            id_uuid
-        )
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "delete passkey by id"))?;
-
-        Ok(())
-    }
-
     async fn delete_by_id_and_user_id(
         &self,
         id: &PasskeyId,

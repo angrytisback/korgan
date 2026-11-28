@@ -270,9 +270,6 @@ impl PasskeyRepository for NoopPasskeyRepo {
     async fn list_by_user_id(&self, _user_id: &UserId) -> Result<Vec<Passkey>, PortError> {
         Ok(Vec::new())
     }
-    async fn delete_by_id(&self, _id: &PasskeyId) -> Result<(), PortError> {
-        Ok(())
-    }
     async fn delete_by_id_and_user_id(
         &self,
         _id: &PasskeyId,

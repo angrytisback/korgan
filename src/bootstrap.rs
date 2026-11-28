@@ -132,12 +132,18 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
         settings.crypto.normalized_ed25519_pem().expose_secret(),
         Some(settings.crypto.ed25519_key_id.clone()),
     )?;
-    for (kid, verifying_key) in settings
+    let retired_ttl = chrono::Duration::seconds(
+        i64::try_from(settings.crypto.retired_key_max_ttl_secs).unwrap_or(7 * 24 * 3600),
+    );
+    let max_retired_expires_at = chrono::Utc::now() + retired_ttl;
+    for (kid, verifying_key, expires_at) in settings
         .crypto
         .decode_previous_ed25519_public_keys()
         .map_err(BootstrapError::InvalidPreviousKeys)?
     {
-        jwt_service.add_verifying_key(kid, verifying_key);
+        let effective_expires_at =
+            expires_at.map_or(max_retired_expires_at, |ts| ts.min(max_retired_expires_at));
+        jwt_service.add_verifying_key_with_expiry(kid, verifying_key, effective_expires_at);
     }
     let token_signer: Arc<dyn TokenSigner> = Arc::new(jwt_service);
 

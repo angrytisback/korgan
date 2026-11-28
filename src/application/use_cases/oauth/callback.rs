@@ -122,18 +122,7 @@ impl OAuthCallbackUseCase {
     }
 
     async fn execute_internal(&self, cmd: OAuthCallbackCommand) -> Result<LoginOutcome, AppError> {
-        let profile = match self.validate_state_and_exchange(&cmd).await {
-            Ok(profile) => profile,
-            Err(error) => {
-                // State/cookie failures are already audited inside; this covers a failed
-                // provider exchange so every refused callback leaves a trace.
-                if !matches!(error, AppError::Forbidden) {
-                    self.record_refusal(&cmd, None, "provider_exchange_failed")
-                        .await;
-                }
-                return Err(error);
-            }
-        };
+        let profile = self.validate_state_and_exchange(&cmd).await?;
         let now = Utc::now();
         let provider = cmd.provider;
         let user = match self.resolve_or_link_user(provider, profile, now).await {
@@ -235,7 +224,14 @@ impl OAuthCallbackUseCase {
         // is atomically fetched-and-deleted unconditionally on any callback attempt.
         let code_verifier = if state_is_well_formed {
             let state_key = format!("oauth:state:{}:{}", cmd.provider.as_str(), cmd.state);
-            self.token_store.get_and_delete(&state_key).await?
+            match self.token_store.get_and_delete(&state_key).await {
+                Ok(v) => v,
+                Err(err) => {
+                    self.record_refusal(cmd, None, "provider_exchange_failed")
+                        .await;
+                    return Err(err.into());
+                }
+            }
         } else {
             None
         };
@@ -265,7 +261,7 @@ impl OAuthCallbackUseCase {
         };
 
         // 2. Exchange authorization code (+ PKCE verifier) for external profile
-        match cmd.provider {
+        let exchange_result = match cmd.provider {
             OAuthProvider::Google => {
                 self.google_provider
                     .exchange_code(&cmd.code, &code_verifier)
@@ -278,15 +274,25 @@ impl OAuthCallbackUseCase {
             }
             OAuthProvider::Apple => {
                 let Some(ref apple) = self.apple_provider else {
+                    self.record_refusal(cmd, None, "provider_exchange_failed")
+                        .await;
                     return Err(AppError::Forbidden);
                 };
                 apple.exchange_code(&cmd.code, &code_verifier).await
             }
+        };
+
+        match exchange_result {
+            Ok(profile) => Ok(profile),
+            Err(e) => {
+                self.record_refusal(cmd, None, "provider_exchange_failed")
+                    .await;
+                Err(match e {
+                    crate::ports::PortError::Cryptography(_) => AppError::Forbidden,
+                    other => AppError::from(other),
+                })
+            }
         }
-        .map_err(|e| match e {
-            crate::ports::PortError::Cryptography(_) => AppError::Forbidden,
-            other => AppError::from(other),
-        })
     }
 
     async fn resolve_or_link_user(

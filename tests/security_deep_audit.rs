@@ -498,10 +498,6 @@ impl PasskeyRepository for MemPasskeyRepo {
             .cloned()
             .collect())
     }
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError> {
-        self.passkeys.write().await.retain(|p| p.id != *id);
-        Ok(())
-    }
     async fn delete_by_id_and_user_id(
         &self,
         id: &PasskeyId,
@@ -882,6 +878,66 @@ async fn jwks_rotation_publishes_and_verifies_previous_ed25519_public_keys() -> 
         format!("korgan-key-1={retired_pub_b64}"),
     );
     assert!(Settings::load_from_env(dup_env).is_err());
+
+    // 3. Expired retired key is omitted from JWKS and rejected for JWT verification
+    let expired_json = serde_json::json!([{
+        "kid": "korgan-key-0",
+        "public_key_pem": retired_pub_b64,
+        "expires_at": "2020-01-01T00:00:00Z"
+    }])
+    .to_string();
+    let mut exp_env = base_env();
+    exp_env.insert("KORGAN__RATE_LIMIT__ENABLED".to_owned(), "false".to_owned());
+    exp_env.insert(
+        "KORGAN__CRYPTO__PREVIOUS_ED25519_PUBLIC_KEYS".to_owned(),
+        expired_json,
+    );
+    let exp_settings = Arc::new(Settings::load_from_env(exp_env)?);
+    let (exp_state, _worker2) = build_state(exp_settings).map_err(|e| e.to_string())?;
+    let exp_app = build_router(exp_state)?;
+
+    let exp_res = exp_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/.well-known/jwks.json")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(exp_res.status(), StatusCode::OK);
+    let exp_body = axum::body::to_bytes(exp_res.into_body(), usize::MAX).await?;
+    let exp_jwks: serde_json::Value = serde_json::from_slice(&exp_body)?;
+    let exp_keys = exp_jwks["keys"].as_array().ok_or("missing keys array")?;
+    assert_eq!(exp_keys.len(), 1);
+    assert_eq!(exp_keys[0]["kid"], "korgan-key-1");
+
+    let now = Utc::now().timestamp();
+    let claims = korgan::ports::services::AccessTokenClaims {
+        sub: UserId::new(),
+        sid: SessionId::new(),
+        iss: std::borrow::Cow::Borrowed("https://auth.korgan.test"),
+        aud: std::borrow::Cow::Borrowed("https://api.korgan.test"),
+        exp: now + 300,
+        iat: now,
+        jti: uuid::Uuid::now_v7().to_string(),
+        auth_time: now,
+        amr: smallvec::smallvec![std::borrow::Cow::Borrowed("pwd")],
+    };
+    let old_token = retired.sign_access_token(&claims)?;
+    let auth_res = exp_app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/v1/users/me")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {old_token}"),
+                )
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(auth_res.status(), StatusCode::UNAUTHORIZED);
 
     Ok(())
 }

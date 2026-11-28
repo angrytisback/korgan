@@ -664,15 +664,6 @@ impl PasskeyRepository for OAuthPasskeyRepo {
         Ok(list)
     }
 
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError> {
-        let mut passkeys = self
-            .passkeys
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        passkeys.remove(id);
-        Ok(())
-    }
-
     async fn delete_by_id_and_user_id(
         &self,
         id: &PasskeyId,
@@ -881,7 +872,7 @@ impl OAuthProviderPort for MockOAuthProvider {
                 PortError::Conflict { message } => PortError::Conflict {
                     message: message.clone(),
                 },
-                PortError::Cryptography(b) => PortError::security(b.to_string()),
+                PortError::Cryptography(b) => PortError::crypto(b.to_string()),
                 other => PortError::security(other.to_string()),
             }),
             None => Err(PortError::external_service(
@@ -2414,5 +2405,58 @@ async fn test_oauth_atomic_rollback_on_failed_account_linking() -> TestResult {
         "OAuth account was created despite failed linking transaction"
     );
 
+    Ok(())
+}
+
+/// Provider exchange failures that map to 403 Forbidden (e.g. `PortError::Cryptography`
+/// from ID token verification) must still leave a `login_failed` audit trail.
+#[tokio::test]
+async fn test_oauth_provider_crypto_error_returns_forbidden_and_is_audited() -> TestResult {
+    let ctx = setup_app().await?;
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/auth/oauth/google/url")
+        .body(Body::empty())?;
+    let res = send_request(&ctx.app, req).await?;
+    let url_resp: OAuthUrlResponse = json_body(res).await?;
+
+    let auth_code = "google_code_bad_sig";
+    ctx.google_provider
+        .register_error(auth_code, PortError::crypto("invalid id_token signature"))?;
+
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(format!(
+            "/api/v1/auth/oauth/google/callback?code={}&state={}",
+            auth_code, url_resp.state
+        ))
+        .header("Cookie", format!("__Host-oauth_state={}", url_resp.state))
+        .body(Body::empty())?;
+    let res = send_request(&ctx.app, req).await?;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let mut audited = false;
+    for _ in 0..40 {
+        audited = ctx
+            .audit_repo
+            .logs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|l| {
+                l.event_type == "login_failed"
+                    && l.metadata["reason"] == "provider_exchange_failed"
+                    && l.metadata["provider"] == "google"
+            });
+        if audited {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        audited,
+        "provider Cryptography error mapped to 403 Forbidden must be audited"
+    );
     Ok(())
 }

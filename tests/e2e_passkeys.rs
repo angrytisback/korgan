@@ -34,7 +34,8 @@ use korgan::adapters::outbound::oauth::NoopOAuthProvider;
 use korgan::application::workers::{EventBus, EventWorker};
 use korgan::config::Settings;
 use korgan::domain::entities::{
-    AccountStatus, AuditLog, OAuthAccount, OAuthProvider, Passkey, Session, User, UserMfa, UserRole,
+    AccountStatus, AuditEventStatus, AuditLog, OAuthAccount, OAuthProvider, Passkey, Session, User,
+    UserMfa, UserRole,
 };
 use korgan::domain::value_objects::*;
 use korgan::ports::cache::{RateLimitStatus, RateLimiterPort, TokenStore};
@@ -547,15 +548,6 @@ impl PasskeyRepository for TestPasskeyRepoMem {
         Ok(list)
     }
 
-    async fn delete_by_id(&self, id: &PasskeyId) -> Result<(), PortError> {
-        let mut lock = self
-            .passkeys
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        lock.remove(id);
-        Ok(())
-    }
-
     async fn delete_by_id_and_user_id(
         &self,
         id: &PasskeyId,
@@ -694,11 +686,17 @@ impl TokenStore for TestPasskeyTokenStore {
 }
 
 #[derive(Default, Debug)]
-struct TestPasskeyAuditRepo;
+struct TestPasskeyAuditRepo {
+    logs: std::sync::Mutex<Vec<AuditLog>>,
+}
 
 #[async_trait]
 impl AuditLogRepository for TestPasskeyAuditRepo {
-    async fn append(&self, _entry: &AuditLog) -> Result<(), PortError> {
+    async fn append(&self, entry: &AuditLog) -> Result<(), PortError> {
+        self.logs
+            .lock()
+            .map_err(|e| PortError::database(e.to_string()))?
+            .push(entry.clone());
         Ok(())
     }
     async fn list_by_user_id(
@@ -765,6 +763,7 @@ struct PasskeyTestContext {
     app: Router,
     user_repo: Arc<TestPasskeyUserRepo>,
     session_repo: Arc<TestPasskeySessionRepo>,
+    audit_repo: Arc<TestPasskeyAuditRepo>,
     passkey_repo: Arc<TestPasskeyRepoMem>,
     token_store: Arc<TestPasskeyTokenStore>,
     token_signer: Arc<Ed25519JwtService>,
@@ -790,7 +789,7 @@ fn setup_passkey_app() -> TestResult<PasskeyTestContext> {
 
     let user_repo = Arc::new(TestPasskeyUserRepo::default());
     let session_repo = Arc::new(TestPasskeySessionRepo::default());
-    let audit_repo = Arc::new(TestPasskeyAuditRepo);
+    let audit_repo = Arc::new(TestPasskeyAuditRepo::default());
     let oauth_account_repo = Arc::new(TestPasskeyOAuthRepo);
     let passkey_repo = Arc::new(TestPasskeyRepoMem::default());
     let token_store = Arc::new(TestPasskeyTokenStore::default());
@@ -830,7 +829,7 @@ fn setup_passkey_app() -> TestResult<PasskeyTestContext> {
         settings,
         user_repo.clone(),
         session_repo.clone(),
-        audit_repo,
+        audit_repo.clone(),
         oauth_account_repo,
         passkey_repo.clone(),
         token_store.clone(),
@@ -854,6 +853,7 @@ fn setup_passkey_app() -> TestResult<PasskeyTestContext> {
         app,
         user_repo,
         session_repo,
+        audit_repo,
         passkey_repo,
         token_store,
         token_signer,
@@ -1025,6 +1025,29 @@ async fn test_passkey_registration_flow_and_anti_replay() -> TestResult {
 
     assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
 
+    let mut reg_replay_audited = false;
+    for _ in 0..40 {
+        reg_replay_audited = ctx
+            .audit_repo
+            .logs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|l| {
+                l.event_type == "passkey_registered"
+                    && l.event_status == AuditEventStatus::Failure
+                    && l.metadata["reason"] == "challenge missing, expired or already used"
+            });
+        if reg_replay_audited {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        reg_replay_audited,
+        "replayed or expired passkey registration challenge must be audited"
+    );
+
     Ok(())
 }
 
@@ -1109,6 +1132,29 @@ async fn test_passkey_discoverable_login_and_cookie_issuance() -> TestResult {
     .await?;
 
     assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
+
+    let mut login_replay_audited = false;
+    for _ in 0..40 {
+        login_replay_audited = ctx
+            .audit_repo
+            .logs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|l| {
+                l.event_type == "passkey_login"
+                    && l.event_status == AuditEventStatus::Failure
+                    && l.metadata["reason"] == "challenge missing, expired or already used"
+            });
+        if login_replay_audited {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        login_replay_audited,
+        "replayed or expired passkey login challenge must be audited"
+    );
 
     // 4. Verify last_used_at and passkey_json (counter / sign_count) were updated in repo
     let stored = ctx

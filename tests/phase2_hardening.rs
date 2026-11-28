@@ -320,10 +320,6 @@ impl PasskeyRepository for MockPasskeyRepo {
             .collect())
     }
 
-    async fn delete_by_id(&self, _id: &PasskeyId) -> Result<(), PortError> {
-        Ok(())
-    }
-
     async fn delete_by_id_and_user_id(
         &self,
         _id: &PasskeyId,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use base64::prelude::{BASE64_URL_SAFE_NO_PAD, Engine as _};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ed25519_dalek::pkcs8::DecodePrivateKey;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,7 @@ pub struct Ed25519JwtService {
     signing_key: SigningKey,
     verifying_key: VerifyingKey,
     verifying_keys: HashMap<String, VerifyingKey>,
+    retired_key_expiries: HashMap<String, DateTime<Utc>>,
     kid: String,
     cached_header_b64: String,
     cached_jwks: serde_json::Value,
@@ -68,8 +69,18 @@ impl Ed25519JwtService {
     fn compute_jwks(
         kid: &str,
         verifying_keys: &HashMap<String, VerifyingKey>,
+        retired_key_expiries: &HashMap<String, DateTime<Utc>>,
+        now: DateTime<Utc>,
     ) -> serde_json::Value {
-        let mut sorted_keys: Vec<(&String, &VerifyingKey)> = verifying_keys.iter().collect();
+        let mut sorted_keys: Vec<(&String, &VerifyingKey)> = verifying_keys
+            .iter()
+            .filter(|(k, _)| {
+                *k == kid
+                    || retired_key_expiries
+                        .get(*k)
+                        .is_none_or(|expires_at| *expires_at > now)
+            })
+            .collect();
         sorted_keys.sort_by(|(k1, _), (k2, _)| {
             if *k1 == kid {
                 std::cmp::Ordering::Less
@@ -109,12 +120,15 @@ impl Ed25519JwtService {
         verifying_keys.insert(kid.clone(), verifying_key);
 
         let cached_header_b64 = Self::compute_header_b64(&kid);
-        let cached_jwks = Self::compute_jwks(&kid, &verifying_keys);
+        let retired_key_expiries = HashMap::new();
+        let cached_jwks =
+            Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
 
         Self {
             signing_key,
             verifying_key,
             verifying_keys,
+            retired_key_expiries,
             kid,
             cached_header_b64,
             cached_jwks,
@@ -135,12 +149,15 @@ impl Ed25519JwtService {
         verifying_keys.insert(kid.clone(), verifying_key);
 
         let cached_header_b64 = Self::compute_header_b64(&kid);
-        let cached_jwks = Self::compute_jwks(&kid, &verifying_keys);
+        let retired_key_expiries = HashMap::new();
+        let cached_jwks =
+            Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
 
         Ok(Self {
             signing_key,
             verifying_key,
             verifying_keys,
+            retired_key_expiries,
             kid,
             cached_header_b64,
             cached_jwks,
@@ -161,12 +178,15 @@ impl Ed25519JwtService {
         verifying_keys.insert(kid.clone(), verifying_key);
 
         let cached_header_b64 = Self::compute_header_b64(&kid);
-        let cached_jwks = Self::compute_jwks(&kid, &verifying_keys);
+        let retired_key_expiries = HashMap::new();
+        let cached_jwks =
+            Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
 
         Ok(Self {
             signing_key,
             verifying_key,
             verifying_keys,
+            retired_key_expiries,
             kid,
             cached_header_b64,
             cached_jwks,
@@ -176,7 +196,30 @@ impl Ed25519JwtService {
     /// Registers an additional verifying public key for key rotation verification.
     pub fn add_verifying_key(&mut self, kid: impl Into<String>, key: VerifyingKey) {
         self.verifying_keys.insert(kid.into(), key);
-        self.cached_jwks = Self::compute_jwks(&self.kid, &self.verifying_keys);
+        self.cached_jwks = Self::compute_jwks(
+            &self.kid,
+            &self.verifying_keys,
+            &self.retired_key_expiries,
+            Utc::now(),
+        );
+    }
+
+    /// Registers an additional verifying public key with an explicit UTC expiration cutoff.
+    pub fn add_verifying_key_with_expiry(
+        &mut self,
+        kid: impl Into<String>,
+        key: VerifyingKey,
+        expires_at: DateTime<Utc>,
+    ) {
+        let kid = kid.into();
+        self.verifying_keys.insert(kid.clone(), key);
+        self.retired_key_expiries.insert(kid, expires_at);
+        self.cached_jwks = Self::compute_jwks(
+            &self.kid,
+            &self.verifying_keys,
+            &self.retired_key_expiries,
+            Utc::now(),
+        );
     }
 
     /// Builder method to register an additional verifying public key.
@@ -289,6 +332,13 @@ impl TokenSigner for Ed25519JwtService {
         let verifying_key = self.verifying_keys.get(kid).ok_or_else(|| {
             PortError::security(format!("unknown JWT key identifier ('kid'): {kid}"))
         })?;
+        if let Some(&expires_at) = self.retired_key_expiries.get(kid)
+            && expires_at <= Utc::now()
+        {
+            return Err(PortError::security(format!(
+                "retired JWT key identifier ('kid') has expired: {kid}"
+            )));
+        }
 
         let sig_bytes = BASE64_URL_SAFE_NO_PAD
             .decode(sig_b64)
@@ -377,7 +427,15 @@ impl TokenSigner for Ed25519JwtService {
     }
 
     fn public_key_jwks(&self) -> Result<serde_json::Value, PortError> {
-        Ok(self.cached_jwks.clone())
+        if self.retired_key_expiries.is_empty() {
+            return Ok(self.cached_jwks.clone());
+        }
+        Ok(Self::compute_jwks(
+            &self.kid,
+            &self.verifying_keys,
+            &self.retired_key_expiries,
+            Utc::now(),
+        ))
     }
 }
 
