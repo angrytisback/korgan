@@ -563,7 +563,8 @@ pub async fn logout(
     }
 
     // 2. Strict channel separation
-    if metadata.client_type.is_web() {
+    let expect_cookie = uses_cookie_delivery(metadata.client_type, &state);
+    if expect_cookie {
         if has_body_token {
             return Err(
                 ApiError::new(ErrorKind::ValidationFailed).with_errors(vec![FieldError {
@@ -587,7 +588,7 @@ pub async fn logout(
 
     state.revoke_session_use_case.execute(cmd).await?;
 
-    let updated_jar = if metadata.client_type.is_web() {
+    let updated_jar = if expect_cookie {
         clear_auth_cookies(jar)
     } else {
         jar

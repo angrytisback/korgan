@@ -806,6 +806,12 @@ struct TestContext {
 }
 
 fn setup_test_app() -> Result<TestContext, Box<dyn std::error::Error>> {
+    setup_test_app_with_delivery_mode("dual")
+}
+
+fn setup_test_app_with_delivery_mode(
+    delivery_mode: &str,
+) -> Result<TestContext, Box<dyn std::error::Error>> {
     let env = HashMap::from([
         (
             "DATABASE_URL".to_owned(),
@@ -819,6 +825,10 @@ fn setup_test_app() -> Result<TestContext, Box<dyn std::error::Error>> {
         (
             "KORGAN__CRYPTO__AES_MASTER_KEY".to_owned(),
             TEST_AES.to_owned(),
+        ),
+        (
+            "KORGAN__AUTH__TOKEN_DELIVERY_MODE".to_owned(),
+            delivery_mode.to_owned(),
         ),
     ]);
     let settings = Arc::new(Settings::load_from_env(env)?);
@@ -2290,5 +2300,80 @@ async fn test_auth_extractor_rejects_mismatched_audience_claim()
 
     let res = send_request(&ctx.app, req).await?;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sec_krg_sec_19_cookie_only_logout_works_without_web_header()
+-> Result<(), Box<dyn std::error::Error>> {
+    use korgan::ports::services::TokenSigner;
+
+    let ctx = setup_test_app_with_delivery_mode("cookie_only")?;
+    let dummy_hash =
+        PasswordHash::new("$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgqlndPqnRMg")?;
+    let mut user = User::new(
+        EmailAddress::parse("cookie_only_logout@example.com")?,
+        Some(Username::new("cookieonlylogout")?),
+        dummy_hash,
+    );
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    ctx.user_repo.create(&user).await?;
+
+    let session = Session::new(
+        user.id,
+        "token_hash_cookie_only_logout".to_string(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        Some("Mozilla/5.0".to_string()),
+        None,
+        chrono::Duration::days(1),
+    );
+    ctx.session_repo.create(&session).await?;
+
+    let claims = korgan::ports::services::AccessTokenClaims {
+        sub: user.id,
+        sid: session.id,
+        iss: std::borrow::Cow::Borrowed("http://localhost:8080"),
+        aud: std::borrow::Cow::Borrowed("korgan"),
+        exp: Utc::now().timestamp() + 300,
+        iat: Utc::now().timestamp(),
+        jti: uuid::Uuid::now_v7().to_string(),
+        auth_time: session.created_at.timestamp(),
+        amr: smallvec::smallvec![std::borrow::Cow::Borrowed("pwd")],
+    };
+    let token = ctx.token_signer.sign_access_token(&claims)?;
+
+    // In CookieOnly mode, a client omitting X-Client-Type (defaults to Cli) authenticates
+    // via __Host-access_token cookie and must also be able to log out and have cookies cleared.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/logout")
+        .header(
+            COOKIE,
+            format!("__Host-access_token={token}; __Host-refresh_token=rt_dummy"),
+        )
+        .header("Origin", "http://localhost:3000")
+        .body(Body::empty())?;
+
+    let res = send_request(&ctx.app, req).await?;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+
+    let set_cookies: Vec<String> = res
+        .headers()
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect();
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("__Host-access_token=;") && c.contains("Max-Age=0")),
+        "CookieOnly logout must clear __Host-access_token even without X-Client-Type: web; got {set_cookies:?}"
+    );
+    assert!(
+        set_cookies
+            .iter()
+            .any(|c| c.starts_with("__Host-refresh_token=;") && c.contains("Max-Age=0")),
+        "CookieOnly logout must clear __Host-refresh_token even without X-Client-Type: web; got {set_cookies:?}"
+    );
     Ok(())
 }
