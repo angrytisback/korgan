@@ -5470,3 +5470,118 @@ async fn test_reset_password_rejects_superseded_token_even_if_key_survived_race(
     );
     Ok(())
 }
+
+/// Regression test for KRG-SEC-20: a successful login from an IP must NOT reset
+/// the IP-wide `login_ip:{ip}` rate-limit counter; otherwise an attacker with one
+/// valid account can interleave valid logins with failed guesses against victim
+/// accounts to spray passwords indefinitely from a single IP.
+#[tokio::test]
+async fn sec_krg_sec_20_successful_login_does_not_reset_ip_rate_limit() -> TestResult {
+    use korgan::application::dto::LoginCommand;
+    use korgan::application::use_cases::auth::{LoginConfig, LoginUseCase};
+    use korgan::ports::services::PasswordHasher;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let rate_limiter = Arc::new(MockRateLimiter::default());
+    let password_hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let token_signer =
+        Arc::new(korgan::adapters::outbound::crypto::Ed25519JwtService::generate(None)?);
+    let (event_bus, _rx) = EventBus::new(32);
+
+    let attacker_pw = RawPassword::new("AttackerPass123!")?;
+    let attacker_hash = password_hasher.hash_password(&attacker_pw).await?;
+    let mut attacker = User::with_password(
+        EmailAddress::parse("attacker@example.com")?,
+        None,
+        attacker_hash,
+    );
+    attacker.status = AccountStatus::Active;
+    user_repo.create(&attacker).await?;
+
+    let victim_pw = RawPassword::new("VictimSecret123!")?;
+    let victim_hash = password_hasher.hash_password(&victim_pw).await?;
+    let mut victim = User::with_password(
+        EmailAddress::parse("victim@example.com")?,
+        None,
+        victim_hash,
+    );
+    victim.status = AccountStatus::Active;
+    user_repo.create(&victim).await?;
+
+    let config = LoginConfig {
+        max_attempts_per_ip: 4,
+        ..LoginConfig::default()
+    };
+    let uc = LoginUseCase::new(
+        user_repo,
+        session_repo,
+        password_hasher,
+        token_signer,
+        token_store,
+        rate_limiter,
+        event_bus,
+        config,
+    );
+
+    let attacker_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 42));
+
+    // 2 failed guesses against victim
+    for _ in 0..2 {
+        let res = uc
+            .execute(LoginCommand {
+                email: "victim@example.com".to_owned(),
+                password: "WrongPassword123!".to_owned(),
+                ip_address: attacker_ip,
+                user_agent: None,
+                device_name: None,
+                request_id: RequestId::new(),
+            })
+            .await;
+        assert!(matches!(res, Err(AppError::InvalidCredentials)));
+    }
+
+    // 1 valid login by attacker (must NOT reset the IP-wide budget!)
+    let ok = uc
+        .execute(LoginCommand {
+            email: "attacker@example.com".to_owned(),
+            password: "AttackerPass123!".to_owned(),
+            ip_address: attacker_ip,
+            user_agent: None,
+            device_name: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(ok.is_ok());
+
+    // 1 more failed guess (total = 4 = max_attempts_per_ip)
+    let res4 = uc
+        .execute(LoginCommand {
+            email: "victim@example.com".to_owned(),
+            password: "WrongPassword123!".to_owned(),
+            ip_address: attacker_ip,
+            user_agent: None,
+            device_name: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(matches!(res4, Err(AppError::InvalidCredentials)));
+
+    // 5th attempt from the same IP MUST be rate-limited (429)
+    let res5 = uc
+        .execute(LoginCommand {
+            email: "victim@example.com".to_owned(),
+            password: "WrongPassword123!".to_owned(),
+            ip_address: attacker_ip,
+            user_agent: None,
+            device_name: None,
+            request_id: RequestId::new(),
+        })
+        .await;
+    assert!(
+        matches!(res5, Err(AppError::RateLimited { .. })),
+        "expected RateLimited on 5th attempt from same IP, got {res5:?}"
+    );
+    Ok(())
+}

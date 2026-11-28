@@ -143,8 +143,7 @@ impl LoginUseCase {
             return self.issue_mfa_challenge(user.id, cmd).await;
         }
 
-        self.create_session_and_tokens(user.id, cmd, &rate_limit_key, now)
-            .await
+        self.create_session_and_tokens(user.id, cmd, now).await
     }
 
     async fn check_rate_limit(
@@ -421,7 +420,6 @@ impl LoginUseCase {
         &self,
         user_id: UserId,
         cmd: LoginCommand,
-        rate_limit_key: &str,
         now: DateTime<Utc>,
     ) -> Result<LoginOutcome, AppError> {
         let (raw_refresh_token, refresh_token_hash) = generate_opaque_token();
@@ -450,7 +448,9 @@ impl LoginUseCase {
 
         // Session creation (which re-checks the account status in the database),
         // the failed-attempt reset and the login audit entry commit in ONE
-        // transaction; resetting the Redis rate limiter follows.
+        // transaction. The IP-wide `login_ip` sliding window is intentionally NOT
+        // reset on a successful login so an attacker with one valid account cannot
+        // interleave valid logins to bypass IP rate limiting (password spraying).
         self.event_bus
             .audited(
                 async {
@@ -469,9 +469,6 @@ impl LoginUseCase {
                 audit,
             )
             .await?;
-        if self.config.max_attempts_per_ip > 0 {
-            let _ = self.rate_limiter.reset(rate_limit_key).await;
-        }
 
         let access_ttl_secs =
             i64::try_from(self.config.access_token_ttl.as_secs()).unwrap_or(i64::MAX);
