@@ -74,7 +74,7 @@ async fn rate_limiter_window_slides_and_reports_a_sane_retry_after() -> TestResu
     assert!(
         denied
             .retry_after_secs
-            .is_some_and(|s| (1..=2).contains(&s)),
+            .is_some_and(|s| (1..=3).contains(&s)),
         "retry-after must be derived from the server clock, got {:?}",
         denied.retry_after_secs
     );

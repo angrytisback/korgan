@@ -97,15 +97,13 @@ async fn authenticate_request(
 ) -> Result<(AccessTokenClaims, User), ApiError> {
     let token = extract_token(parts, state.settings.auth.token_delivery_mode)?;
 
-    let claims = state.token_signer.verify_access_token(token).map_err(|e| {
-        if e.to_string()
-            .contains(crate::ports::services::ACCESS_TOKEN_EXPIRED_MESSAGE)
-        {
-            ApiError::new(ErrorKind::TokenExpired)
-        } else {
-            ApiError::new(ErrorKind::TokenInvalid)
-        }
-    })?;
+    let claims = state
+        .token_signer
+        .verify_access_token(token)
+        .map_err(|e| match e {
+            crate::ports::PortError::TokenExpired => ApiError::new(ErrorKind::TokenExpired),
+            _ => ApiError::new(ErrorKind::TokenInvalid),
+        })?;
 
     let now = Utc::now();
     if claims.is_expired(now) {
@@ -484,9 +482,6 @@ mod tests {
             _offset: u64,
         ) -> Result<Vec<Session>, PortError> {
             Ok(Vec::new())
-        }
-        async fn replace_atomic(&self, _hash: &str) -> Result<Option<Session>, PortError> {
-            Ok(None)
         }
         async fn rotate_atomic(
             &self,

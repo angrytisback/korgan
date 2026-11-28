@@ -302,6 +302,42 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         rows.into_iter().map(AuditLog::try_from).collect()
     }
 
+    async fn list_chronological_paginated(
+        &self,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<AuditLog>, PortError> {
+        let limit_i64 = i64::from(limit);
+        let offset_i64 = i64::try_from(offset).unwrap_or(i64::MAX);
+
+        let rows = sqlx::query_as::<_, AuditLogRow>(
+            r#"
+            SELECT
+                id,
+                user_id,
+                actor_ip,
+                user_agent,
+                request_id,
+                event_type,
+                event_status,
+                metadata,
+                prev_hash,
+                entry_hash,
+                created_at
+            FROM audit_logs
+            ORDER BY created_at ASC, id ASC
+            LIMIT $1 OFFSET $2
+            "#,
+        )
+        .bind(limit_i64)
+        .bind(offset_i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "list_chronological_paginated"))?;
+
+        rows.into_iter().map(AuditLog::try_from).collect()
+    }
+
     async fn count_all(&self) -> Result<u64, PortError> {
         let count: i64 = sqlx::query_scalar(
             r#"

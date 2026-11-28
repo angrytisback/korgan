@@ -18,9 +18,7 @@ use tokio::sync::Semaphore;
 
 use crate::adapters::inbound::http::error::{ApiError, ErrorKind};
 
-/// Probe/scrape paths are never shed: shedding them would make an overloaded (but alive)
-/// instance look dead and trigger restarts that deepen the overload.
-const EXEMPT_PATHS: [&str; 4] = ["/health", "/health/live", "/health/ready", "/metrics"];
+use super::HEALTH_METRICS_EXEMPT_PATHS;
 
 /// Rejects the request with `503` when the in-flight cap is reached.
 pub async fn concurrency_limit_middleware(
@@ -28,7 +26,7 @@ pub async fn concurrency_limit_middleware(
     request: Request,
     next: Next,
 ) -> Response {
-    if EXEMPT_PATHS.contains(&request.uri().path()) {
+    if HEALTH_METRICS_EXEMPT_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
     }
 

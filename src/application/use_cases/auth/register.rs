@@ -113,21 +113,23 @@ impl RegisterUserUseCase {
             serde_json::json!({ "email": user.email.as_str() }),
         );
 
-        // The new account and its audit entry commit in ONE transaction.
+        let (raw_token, token_hash) = generate_opaque_token();
+        let token_key = format!("verify_email:{token_hash}");
+
+        // The new account, its verification token, and its audit entry succeed together:
+        // if storing the verification token fails, the Postgres transaction rolls back
+        // so an `Unverified` user is never orphaned without a verification token.
         self.event_bus
             .audited(
                 async {
                     self.user_repo.create(&user).await?;
+                    self.token_store
+                        .set_token(&token_key, &user.id.to_string(), self.verification_ttl)
+                        .await?;
                     Ok::<(), AppError>(())
                 },
                 audit,
             )
-            .await?;
-
-        let (raw_token, token_hash) = generate_opaque_token();
-        let token_key = format!("verify_email:{token_hash}");
-        self.token_store
-            .set_token(&token_key, &user.id.to_string(), self.verification_ttl)
             .await?;
 
         self.event_bus.dispatch(AppEvent::SendVerificationEmail {

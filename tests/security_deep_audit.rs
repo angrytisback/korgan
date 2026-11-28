@@ -239,9 +239,6 @@ impl SessionRepository for MemSessionRepo {
             .cloned()
             .collect())
     }
-    async fn replace_atomic(&self, _hash: &str) -> Result<Option<Session>, PortError> {
-        Ok(None)
-    }
     async fn rotate_atomic(
         &self,
         old_token_hash: &str,

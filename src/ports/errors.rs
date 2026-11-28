@@ -46,6 +46,10 @@ pub enum PortError {
     #[error("cryptography error: {0}")]
     Cryptography(#[source] BoxError),
 
+    /// An access token has passed its expiration timestamp.
+    #[error("access token has expired")]
+    TokenExpired,
+
     /// Data encoding, decoding or serialization failed.
     #[error("serialization error: {0}")]
     Serialization(#[source] BoxError),

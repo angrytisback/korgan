@@ -17,16 +17,11 @@ pub static RATELIMIT_LIMIT: HeaderName = HeaderName::from_static("ratelimit-limi
 pub static RATELIMIT_REMAINING: HeaderName = HeaderName::from_static("ratelimit-remaining");
 pub static RATELIMIT_RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
 
-/// Paths served by infrastructure probes and scrapers.
-///
-/// They must not depend on Redis (a cache outage would otherwise fail liveness
-/// and make the orchestrator restart healthy pods) nor consume the per-IP
-/// request budget of the probing host.
-const EXEMPT_PATHS: [&str; 4] = ["/health", "/health/live", "/health/ready", "/metrics"];
+use super::HEALTH_METRICS_EXEMPT_PATHS;
 
 #[inline]
 fn is_exempt_path(path: &str) -> bool {
-    EXEMPT_PATHS.contains(&path)
+    HEALTH_METRICS_EXEMPT_PATHS.contains(&path)
 }
 
 /// Extracts client IP address from connect info or trusted proxy headers.

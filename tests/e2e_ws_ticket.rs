@@ -327,10 +327,6 @@ impl SessionRepository for WsTestSessionRepo {
         Ok(())
     }
 
-    async fn replace_atomic(&self, _token_hash: &str) -> Result<Option<Session>, PortError> {
-        Ok(None)
-    }
-
     async fn rotate_atomic(
         &self,
         _old_token_hash: &str,

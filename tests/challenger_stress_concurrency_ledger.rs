@@ -103,10 +103,6 @@ impl SessionRepository for StressSessionRepo {
         Ok(())
     }
 
-    async fn replace_atomic(&self, _token_hash: &str) -> Result<Option<Session>, PortError> {
-        Ok(None)
-    }
-
     async fn rotate_atomic(
         &self,
         old_token_hash: &str,

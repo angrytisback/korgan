@@ -226,10 +226,6 @@ impl SessionRepository for MockSessionRepo {
         Ok(Vec::new())
     }
 
-    async fn replace_atomic(&self, _hash: &str) -> Result<Option<Session>, PortError> {
-        Ok(None)
-    }
-
     async fn rotate_atomic(
         &self,
         _old: &str,

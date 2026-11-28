@@ -427,29 +427,6 @@ impl SessionRepository for TestSessionRepo {
         Ok(())
     }
 
-    async fn replace_atomic(&self, token_hash: &str) -> Result<Option<Session>, PortError> {
-        let by_hash = self
-            .by_token_hash
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|e| PortError::database(e.to_string()))?;
-
-        if let Some(id) = by_hash.get(token_hash)
-            && let Some(session) = sessions.get_mut(id)
-            && !session.is_replaced
-            && !session.is_revoked()
-            && !session.is_expired(Utc::now())
-        {
-            session.is_replaced = true;
-            session.last_active_at = Utc::now();
-            return Ok(Some(session.clone()));
-        }
-        Ok(None)
-    }
-
     async fn rotate_atomic(
         &self,
         old_token_hash: &str,

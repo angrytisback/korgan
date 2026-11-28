@@ -372,6 +372,7 @@ pub async fn cancel_deletion(
     responses(
         (status = 200, description = "Personal data export bundle", body = UserDataExportResponse),
         (status = 401, description = "Unauthenticated", body = ProblemDetails),
+        (status = 403, description = "Step-up authentication required", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)
     )

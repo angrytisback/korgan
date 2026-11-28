@@ -264,38 +264,6 @@ impl SessionRepository for PostgresSessionRepository {
         Ok(())
     }
 
-    async fn replace_atomic(&self, token_hash: &str) -> Result<Option<Session>, PortError> {
-        let mut conn = self.conn().await?;
-        let row = sqlx::query_as::<_, SessionRow>(
-            r#"
-            UPDATE sessions
-            SET is_replaced = true, last_active_at = NOW()
-            WHERE refresh_token_hash = $1 AND is_replaced = false AND revoked_at IS NULL AND expires_at > NOW()
-            RETURNING
-                id,
-                user_id,
-                token_family_id,
-                refresh_token_hash,
-                user_agent,
-                device_name,
-                ip_address,
-                is_replaced,
-                last_active_at,
-                expires_at,
-                revoked_at,
-                revoke_reason,
-                created_at,
-                amr
-            "#
-        )
-        .bind(token_hash)
-        .fetch_optional(&mut *conn)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "replace_atomic"))?;
-
-        row.map(Session::try_from).transpose()
-    }
-
     async fn rotate_atomic(
         &self,
         old_token_hash: &str,

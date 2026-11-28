@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::ports::errors::PortError;
-use crate::ports::services::{ACCESS_TOKEN_EXPIRED_MESSAGE, AccessTokenClaims, TokenSigner};
+use crate::ports::services::{AccessTokenClaims, TokenSigner};
 
 /// JOSE header for RFC 9068 Access Tokens.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,7 +420,7 @@ impl TokenSigner for Ed25519JwtService {
             }
         }
         if claims.is_expired(now) {
-            return Err(PortError::security(ACCESS_TOKEN_EXPIRED_MESSAGE));
+            return Err(PortError::TokenExpired);
         }
 
         Ok(claims)
@@ -501,10 +501,9 @@ mod tests {
 
         let token = service.sign_access_token(&claims)?;
         let err = service.verify_access_token(&token);
-        let message = err.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
-            message.contains(ACCESS_TOKEN_EXPIRED_MESSAGE),
-            "expiry must be reported with the shared marker, got: {message}"
+            matches!(err, Err(PortError::TokenExpired)),
+            "expected PortError::TokenExpired, got: {err:?}"
         );
         Ok(())
     }

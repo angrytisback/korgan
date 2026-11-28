@@ -336,12 +336,6 @@ pub trait SessionRepository: Send + Sync + 'static {
         offset: u64,
     ) -> Result<Vec<Session>, PortError>;
 
-    /// Atomically marks a session as replaced using a Single-Query CAS update.
-    ///
-    /// If an active session with `token_hash` exists, `is_replaced == false`, is not revoked,
-    /// and `expires_at > NOW()`, marks it as replaced and returns the updated [`Session`]. Otherwise returns `None`.
-    async fn replace_atomic(&self, token_hash: &str) -> Result<Option<Session>, PortError>;
-
     /// Atomically marks the old session as replaced AND inserts the new rotated session
     /// in a single atomic SQL CTE or transaction.
     ///
@@ -427,6 +421,18 @@ pub trait AuditLogRepository: Send + Sync + 'static {
     /// Lists all audit logs chronologically ordered by `created_at ASC, id ASC` for chain verification.
     async fn list_all_chronological(&self) -> Result<Vec<AuditLog>, PortError> {
         Ok(Vec::new())
+    }
+
+    /// Retrieves a page of audit log entries in strict chronological order (oldest first).
+    async fn list_chronological_paginated(
+        &self,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<AuditLog>, PortError> {
+        let all = self.list_all_chronological().await?;
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let count = usize::try_from(limit).unwrap_or(usize::MAX);
+        Ok(all.into_iter().skip(start).take(count).collect())
     }
 
     /// Counts the total number of audit log entries.

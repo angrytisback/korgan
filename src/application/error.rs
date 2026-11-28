@@ -148,6 +148,7 @@ impl From<crate::ports::PortError> for AppError {
             PortError::Cryptography(source) => {
                 Self::internal("cryptographic operation failed", source)
             }
+            PortError::TokenExpired => Self::TokenExpired,
             PortError::Serialization(source) => Self::internal("serialization failed", source),
             PortError::RateLimit(source) => Self::internal("rate limiter error", source),
             PortError::ServiceUnavailable { .. } => Self::ServiceUnavailable,

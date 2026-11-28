@@ -12,7 +12,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
-use crate::adapters::inbound::http::extractors::{AdminUser, ClientMetadata};
+use crate::adapters::inbound::http::extractors::{AdminUser, ClientMetadata, StepUpUser};
 use crate::adapters::inbound::http::state::AppState;
 use crate::application::dto::{
     AdminUserItem, BanUserCommand, BanUserResult, ListUsersQuery, PaginatedUsersResult,
@@ -232,6 +232,7 @@ pub async fn list_users(
 pub async fn ban_user(
     State(state): State<AppState>,
     admin: AdminUser,
+    _step_up: StepUpUser,
     metadata: ClientMetadata,
     Path(id): Path<Uuid>,
     payload: Option<Json<BanUserRequest>>,
@@ -285,6 +286,7 @@ pub async fn ban_user(
 pub async fn unban_user(
     State(state): State<AppState>,
     admin: AdminUser,
+    _step_up: StepUpUser,
     metadata: ClientMetadata,
     Path(id): Path<Uuid>,
 ) -> Result<Json<UnbanUserResponse>, ApiError> {

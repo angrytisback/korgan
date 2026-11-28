@@ -298,9 +298,6 @@ impl SessionRepository for CliTestSessionRepo {
     async fn update(&self, _s: &Session) -> Result<(), PortError> {
         Ok(())
     }
-    async fn replace_atomic(&self, _th: &str) -> Result<Option<Session>, PortError> {
-        Ok(None)
-    }
     async fn rotate_atomic(
         &self,
         _old: &str,
