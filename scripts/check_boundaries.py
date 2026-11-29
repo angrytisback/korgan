@@ -4,8 +4,10 @@ Architectural Boundary & Production Safety Linter for korgan.
 
 Validates three strict engineering mandates:
 1. Pure Hexagonal Architecture:
-   - `src/domain/` and `src/application/` must NEVER import or reference
-     transport, database, or cache crates (`axum`, `sqlx`, `redis`, `http::`).
+   - `src/domain/`, `src/application/`, and `src/ports/` must NEVER import or
+     reference transport, database, HTTP client, mail, or cache crates
+     (`axum`, `sqlx`, `redis`, `deadpool_redis`, `http::`, `reqwest`, `lettre`,
+     `tower`).
 2. Zero-Panic Guarantee:
    - Production code in `src/` must NEVER contain `.unwrap()` or `.expect()`.
 3. Zero-Placeholder Policy:
@@ -21,8 +23,17 @@ import os
 import re
 import sys
 
-FORBIDDEN_IMPORTS = ["axum", "sqlx", "redis", "http::"]
-HEXAGONAL_DIRS = ["src/domain", "src/application"]
+FORBIDDEN_IMPORTS = [
+    "axum",
+    "sqlx",
+    "redis",
+    "deadpool_redis",
+    "http::",
+    "reqwest",
+    "lettre",
+    "tower",
+]
+HEXAGONAL_DIRS = ["src/domain", "src/application", "src/ports"]
 
 
 def clean_line(line):
