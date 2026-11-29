@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+
+# Prebuilt multi-arch Distroless runtime image used by `.github/workflows/release.yml`.
+# Reuses the native musl binaries compiled by the `release-binary` job so container
+# packaging does not re-compile Rust under QEMU emulation.
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+ARG TARGETPLATFORM
+
+WORKDIR /app
+
+COPY dist/${TARGETPLATFORM}/korgan /usr/local/bin/korgan
+
+USER 65532:65532
+
+EXPOSE 8080
+
+ENTRYPOINT ["/usr/local/bin/korgan"]
