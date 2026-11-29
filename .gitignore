@@ -68,14 +68,6 @@ perf.data*
 flamegraph.svg
 criterion/
 
-# Local workspace & internal planning files
-.agent/
-.agents/
-AGENTS.md
-CLAUDE.md
-ORIGINAL_REQUEST.md
-PROJECT.md
-CRITICAL_BLOCKERS.md
 docs/02_MUST_FOLLOW_RULES.md
 docs/03_STRICT_ANTI_PATTERNS.md
 docs/04_ARCHITECTURE_SPEC_AND_PROMPTS.md
