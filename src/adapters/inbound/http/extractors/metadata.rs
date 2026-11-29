@@ -134,8 +134,10 @@ pub(crate) fn resolve_client_ip(
     let peer_ip = peer_ip.map(|ip| ip.to_canonical());
     let cidrs = settings.server.parsed_trusted_proxy_cidrs();
     let is_trusted_hop = |ip: IpAddr| cidrs.iter().any(|net| net.contains(ip));
+    // Fail-closed: an empty trusted-proxy CIDR list never trusts forwarded
+    // client-IP headers in any environment, preventing header spoofing.
     let peer_trusted = if cidrs.is_empty() {
-        true
+        false
     } else {
         peer_ip.is_some_and(is_trusted_hop)
     };

@@ -1873,7 +1873,7 @@ fn setup_test_app_with_rate_limiter(
     rate_limiter: Arc<dyn RateLimiterPort>,
     trust_proxy: bool,
 ) -> Result<Router, Box<dyn std::error::Error>> {
-    let env = HashMap::from([
+    let mut env = HashMap::from([
         (
             "DATABASE_URL".to_owned(),
             "postgres://u:p@localhost:5432/db".to_owned(),
@@ -1892,6 +1892,12 @@ fn setup_test_app_with_rate_limiter(
             trust_proxy.to_string(),
         ),
     ]);
+    if trust_proxy {
+        env.insert(
+            "KORGAN__SERVER__TRUSTED_PROXY_CIDRS".to_owned(),
+            "127.0.0.1/32".to_owned(),
+        );
+    }
     let settings = Arc::new(Settings::load_from_env(env)?);
 
     let user_repo = Arc::new(TestUserRepo::default());
@@ -1989,11 +1995,16 @@ async fn test_rate_limit_ip_spoofing_via_x_forwarded_for() -> TestResult {
 
     // Spoofed X-Forwarded-For: leftmost is untrusted client IP (1.1.1.1),
     // intermediate proxy (2.2.2.2), rightmost is trusted reverse proxy client IP (198.51.100.42)
-    let req = Request::builder()
+    let mut req = Request::builder()
         .method(Method::GET)
         .uri("/.well-known/jwks.json")
         .header("X-Forwarded-For", "1.1.1.1, 2.2.2.2, 198.51.100.42")
         .body(Body::empty())?;
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            12345,
+        ))));
 
     let res = send_request(&app, req).await?;
     assert_eq!(res.status(), StatusCode::OK);
@@ -2002,6 +2013,40 @@ async fn test_rate_limit_ip_spoofing_via_x_forwarded_for() -> TestResult {
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0], "http_rl:198.51.100.42");
 
+    Ok(())
+}
+
+#[test]
+fn sec_empty_trusted_proxy_cidrs_rejected_in_development() -> TestResult {
+    let env = HashMap::from([
+        (
+            "DATABASE_URL".to_owned(),
+            "postgres://u:p@localhost:5432/db".to_owned(),
+        ),
+        ("REDIS_URL".to_owned(), "redis://localhost:6379".to_owned()),
+        (
+            "KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM".to_owned(),
+            TEST_PEM.to_owned(),
+        ),
+        (
+            "KORGAN__CRYPTO__AES_MASTER_KEY".to_owned(),
+            TEST_AES.to_owned(),
+        ),
+        (
+            "KORGAN__RATE_LIMIT__TRUST_PROXY_HEADERS".to_owned(),
+            "true".to_owned(),
+        ),
+    ]);
+    let Err(err) = Settings::load_from_env(env) else {
+        return Err(
+            "trusting proxy headers without trusted_proxy_cidrs must fail in all envs".into(),
+        );
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("trusted_proxy_cidrs"),
+        "unexpected error: {msg}"
+    );
     Ok(())
 }
 

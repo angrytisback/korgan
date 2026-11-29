@@ -315,6 +315,11 @@ pub struct ServerSettings {
     /// trusted proxy header (TOML array or comma-separated env string).
     #[serde(default, deserialize_with = "deserialize_string_list")]
     pub trusted_proxy_cidrs: Vec<String>,
+    /// Whether `/docs`, `/openapi.json`, and `/api-docs/openapi.json` are
+    /// served on the public listener. Defaults to `true` in non-production
+    /// environments and `false` in production unless explicitly overridden.
+    #[serde(default)]
+    pub expose_docs: Option<bool>,
 }
 
 /// Logging / tracing settings.
@@ -922,12 +927,11 @@ impl Settings {
                 ));
             }
         }
-        if self.is_production()
-            && (server.trusted_proxy_header.is_some() || self.rate_limit.trust_proxy_headers)
+        if (server.trusted_proxy_header.is_some() || self.rate_limit.trust_proxy_headers)
             && server.trusted_proxy_cidrs.is_empty()
         {
             problems.push(
-                "server.trusted_proxy_cidrs must not be empty in production when proxy IP headers are trusted"
+                "server.trusted_proxy_cidrs must not be empty when proxy IP headers are trusted"
                     .to_owned(),
             );
         }
@@ -1471,6 +1475,15 @@ impl ServerSettings {
             .iter()
             .filter_map(|s| s.parse::<IpNetwork>().ok())
             .collect()
+    }
+
+    /// Returns whether OpenAPI / Scalar documentation routes should be mounted.
+    #[must_use]
+    pub const fn should_expose_docs(&self) -> bool {
+        match self.expose_docs {
+            Some(v) => v,
+            None => !matches!(self.environment, AppEnvironment::Production),
+        }
     }
 }
 

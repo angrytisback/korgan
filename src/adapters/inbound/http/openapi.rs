@@ -66,7 +66,7 @@ impl Modify for SecurityAddon {
 #[openapi(
     info(
         title = "Korgan Identity & Access Management API",
-        version = "0.1.0",
+        version = env!("CARGO_PKG_VERSION"),
         description = "Enterprise-grade Identity and Access Management & User Management API in Rust.\n\nAll non-2xx errors conform to RFC 9457 `application/problem+json`.",
         contact(name = "Eigen", email = "eigen@teapot-dev.com"),
         license(name = "AGPL-3.0")
