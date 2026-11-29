@@ -1064,6 +1064,10 @@ fn setup_test_context() -> Result<TestContext, Box<dyn std::error::Error + Send 
             "KORGAN__RATE_LIMIT__TRUST_PROXY_HEADERS".to_owned(),
             "true".to_owned(),
         ),
+        (
+            "KORGAN__SERVER__TRUSTED_PROXY_CIDRS".to_owned(),
+            "127.0.0.1/32".to_owned(),
+        ),
     ]);
     let settings = Arc::new(Settings::load_from_env(env)?);
 

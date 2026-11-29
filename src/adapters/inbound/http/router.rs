@@ -207,13 +207,15 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
         public = public.route("/metrics", get(metrics::metrics));
     }
 
-    Ok(public
+    let mut public = public
         .route("/.well-known/jwks.json", get(jwks::jwks))
         .nest("/api/v1", api_v1)
-        .merge(openapi::routes())
-        .fallback(fallback::not_found)
-        .layer(middleware_stack)
-        .with_state(state))
+        .fallback(fallback::not_found);
+    if settings.server.should_expose_docs() {
+        public = public.merge(openapi::routes());
+    }
+
+    Ok(public.layer(middleware_stack).with_state(state))
 }
 
 /// Builds the CORS layer from the configured exact origins.
