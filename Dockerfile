@@ -7,7 +7,9 @@
 # (docker ecosystem) proposes digest bumps. The tag is kept for readability only.
 FROM rust:alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS builder
 
-# Install build dependencies required for native C/C++ compilation (ring, aws-lc-sys, openssl)
+# Install build dependencies required for native C/C++ compilation (ring, aws-lc-sys, openssl).
+# Alpine rotates minor apk revisions; pinning exact package versions breaks future rebuilds.
+# hadolint ignore=DL3018
 RUN apk add --no-cache \
     musl-dev \
     gcc \
