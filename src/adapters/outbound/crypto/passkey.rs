@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use url::Url;
 use webauthn_rs::prelude::{
-    AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication, DiscoverableKey,
+    AuthenticationResult, CreationChallengeResponse, DiscoverableAuthentication,
     Passkey as WebauthnPasskey, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
@@ -103,7 +103,7 @@ impl WebAuthnService for WebauthnRsAdapter {
         } else {
             let ids: Vec<_> = existing_passkeys
                 .iter()
-                .map(|p| p.credential_id.clone().into())
+                .map(|p| p.credential_id.clone())
                 .collect();
             Some(ids)
         };
@@ -167,31 +167,34 @@ impl WebAuthnService for WebauthnRsAdapter {
         auth_state: DiscoverableAuthentication,
         candidate_passkeys: &[Passkey],
     ) -> Result<(AuthenticationResult, WebauthnPasskey), PortError> {
-        let creds: Vec<DiscoverableKey> = candidate_passkeys
-            .iter()
-            .filter_map(|p| {
-                match serde_json::from_value::<WebauthnPasskey>(p.passkey_json.clone()) {
-                    Ok(parsed) => Some(DiscoverableKey::from(parsed)),
-                    Err(e) => {
-                        tracing::warn!(
-                            passkey_id = %p.id,
-                            user_id = %p.user_id,
-                            error = %e,
-                            "skipping corrupted passkey_json during discoverable login"
-                        );
-                        None
-                    }
+        // `finish_discoverable_authentication_v2` verifies against exactly one credential, so
+        // select the stored passkey the authenticator asserted with (by credential ID) up front.
+        // A response for a credential outside the candidate set is rejected before any
+        // cryptographic work, exactly as the library did when it matched against the full list.
+        let asserted_id = auth_response.get_credential_id();
+        let mut matched: Option<(&Passkey, WebauthnPasskey)> = None;
+        for pk in candidate_passkeys {
+            match serde_json::from_value::<WebauthnPasskey>(pk.passkey_json.clone()) {
+                Ok(parsed) if parsed.cred_id().as_slice() == asserted_id => {
+                    matched = Some((pk, parsed));
+                    break;
                 }
-            })
-            .collect();
-
-        if creds.is_empty() {
-            return Err(PortError::not_found("Passkey"));
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        passkey_id = %pk.id,
+                        user_id = %pk.user_id,
+                        error = %e,
+                        "skipping corrupted passkey_json during discoverable login"
+                    );
+                }
+            }
         }
+        let (stored, mut passkey) = matched.ok_or_else(|| PortError::not_found("Passkey"))?;
 
         let auth_result = self
             .webauthn
-            .finish_discoverable_authentication(auth_response, auth_state, &creds)
+            .finish_discoverable_authentication_v2(auth_response, auth_state, &passkey)
             .map_err(|e| {
                 PortError::external_service(
                     "webauthn",
@@ -205,25 +208,12 @@ impl WebAuthnService for WebauthnRsAdapter {
         // never accept an assertion that does not prove it, whatever the library policy says.
         require_user_verification(auth_result.user_verified())?;
 
-        // Locate and update the matched passkey
-        let mut matched = None;
-        for pk in candidate_passkeys {
-            if let Ok(mut parsed) =
-                serde_json::from_value::<WebauthnPasskey>(pk.passkey_json.clone())
-                && parsed.cred_id().as_slice() == auth_result.cred_id().as_slice()
-            {
-                if parsed.update_credential(&auth_result) == Some(true) {
-                    tracing::debug!(
-                        passkey_id = %pk.id,
-                        "updated passkey credential counter/backup state"
-                    );
-                }
-                matched = Some(parsed);
-                break;
-            }
+        if passkey.update_credential(&auth_result) == Some(true) {
+            tracing::debug!(
+                passkey_id = %stored.id,
+                "updated passkey credential counter/backup state"
+            );
         }
-
-        let passkey = matched.ok_or_else(|| PortError::not_found("Passkey"))?;
 
         Ok((auth_result, passkey))
     }
