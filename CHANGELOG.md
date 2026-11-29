@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-11-29
+
+### Security
+- Fail-closed `resolve_client_ip` and configuration validation: `server.trusted_proxy_cidrs`
+  must be non-empty whenever proxy IP headers are trusted in any environment.
+- Disabled `/docs`, `/openapi.json`, and `/api-docs/openapi.json` by default in production
+  (`server.expose_docs = true` to opt in).
+- Removed unused `ws` and `multipart` features from `axum`.
+
+### Changed
+- Synced OpenAPI specification version with `CARGO_PKG_VERSION`.
+- Extended `scripts/check_boundaries.py` to cover `src/ports/` and outbound crates.
+- Translated all Architecture Decision Records (`docs/adr/`) to English and cleaned up `README.md`.
+- Optimized `release.yml` container packaging to reuse native `release-binary` artifacts.
+
 ## [0.26.1] - 2026-11-29
 
 ### Security
