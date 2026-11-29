@@ -91,7 +91,17 @@ impl ReqwestHibpClient {
         let mut hasher = Sha1::new();
         hasher.update(password.as_bytes());
         let digest = hasher.finalize();
-        let hex = Zeroizing::new(format!("{digest:X}"));
+        // Manual uppercase hex: `generic-array`/`hybrid-array` digests differ in
+        // formatting support across `sha1` releases. Pre-sized so the zeroized
+        // buffer never reallocates (no stray copies of the hash).
+        let mut hex = Zeroizing::new(String::with_capacity(digest.len().saturating_mul(2)));
+        for byte in digest.iter() {
+            for nibble in [byte >> 4, byte & 0x0F] {
+                if let Some(c) = char::from_digit(u32::from(nibble), 16) {
+                    hex.push(c.to_ascii_uppercase());
+                }
+            }
+        }
         hex.split_at_checked(5).map_or_else(
             || (hex.as_str().to_owned(), String::new()),
             |(prefix, suffix)| (prefix.to_owned(), suffix.to_owned()),
