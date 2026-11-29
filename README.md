@@ -72,11 +72,13 @@ services:
       KORGAN__AUTH__AUDIENCE: korgan
       KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM: ${KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM}
       KORGAN__CRYPTO__AES_MASTER_KEY: ${KORGAN__CRYPTO__AES_MASTER_KEY}
-      MAIL_PROVIDER: console
+      MAIL_PROVIDER: smtp
+      MAIL_HOST: mailpit
+      MAIL_PORT: 1025
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      valkey:
         condition: service_started
 
   postgres:
@@ -93,8 +95,13 @@ services:
       timeout: 5s
       retries: 10
 
-  redis:
-    image: redis:8-alpine
+  valkey:
+    image: valkey/valkey:8-alpine
+
+  mailpit:
+    image: axllent/mailpit
+    ports:
+      - "8025:8025"
 
 volumes:
   pgdata:
@@ -104,40 +111,40 @@ volumes:
 docker compose up -d
 ```
 
-Korgan is now listening on `http://localhost:8080`.
+Korgan is now listening on `http://localhost:8080`, interactive OpenAPI docs are at `http://localhost:8080/docs`, and Mailpit captures outbound emails at `http://localhost:8025`.
 
-> **Note:** This configuration is for local evaluation. Before production use, replace `change-me`, set `KORGAN__SERVER__ENVIRONMENT=production`, and configure a real mail provider (`console` is rejected in production). See [`.env.example`](.env.example) for the full list of settings.
+> **Note:** This configuration is for local evaluation. Before production use, replace `change-me`, set `KORGAN__SERVER__ENVIRONMENT=production`, and configure a real SMTP server (`console` is rejected in production). See [`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example) for the full list of settings.
+
+### Verifying Release Artifacts
+
+Prebuilt static `musl` binaries, CycloneDX SBOMs (`.cdx.json`), and `SHA256SUMS` are published on [GitHub Releases](https://github.com/angrytisback/korgan/releases):
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify korgan-v0.26.1-x86_64-unknown-linux-musl.tar.gz --repo angrytisback/korgan
+```
 
 ---
 
 ## Architecture & Deep Dive
 
-# Korgan (korgan)
-
-Open-Source IAM and Session Engine in Rust (2024 Edition).
-
-Target Repository: https://github.com/angrytisback/korgan
-License: GNU Affero General Public License v3.0 (AGPL-3.0)
-
---------------------------------------------------------------------------------
-
 Table of Contents
-- 1. Executive Overview
-- 2. Competitive Differentiators and Architectural Moat
-- 3. Specification and RFC Compliance Matrix
-- 4. Architecture and Layer Invariants (Hexagonal / Ports & Adapters)
-- 5. Threat Model and Distributed Concurrency Invariants
-- 6. Complete Endpoint Specification
-- 7. CLI Administration Guide
-- 8. Test Suite and Verification Gates
-- 9. Quickstart and Deployment
-- 10. Security Policy and License
+- [1. Executive Overview](#1-executive-overview)
+- [2. Competitive Differentiators and Architectural Moat](#2-competitive-differentiators-and-architectural-moat)
+- [3. Specification and RFC Compliance Matrix](#3-specification-and-rfc-compliance-matrix)
+- [4. Architecture and Layer Invariants (Hexagonal / Ports & Adapters)](#4-architecture-and-layer-invariants-hexagonal--ports--adapters)
+- [5. Threat Model and Distributed Concurrency Invariants](#5-threat-model-and-distributed-concurrency-invariants)
+- [6. Complete Endpoint Specification](#6-complete-endpoint-specification)
+- [7. CLI Administration Guide](#7-cli-administration-guide)
+- [8. Test Suite and Verification Gates](#8-test-suite-and-verification-gates)
+- [9. Documentation](#9-documentation)
+- [10. Security Policy and License](#10-security-policy-and-license)
 
 --------------------------------------------------------------------------------
 
 ## 1. Executive Overview
 
-Korgan is an open-source IAM and session engine written in Rust, focusing on zero SMS costs, strict client isolation, and cryptographic auditability. It unifies passwordless authentication (FIDO2 WebAuthn Passkeys), multi-factor authentication (RFC 6238 TOTP), federated identity (OAuth2 Google/GitHub), high-frequency real-time edge gateways (ephemeral WebSocket/WebRTC tickets), and auditable administration into a single-binary daemon.
+Korgan is an open-source IAM and session engine written in Rust, focusing on zero SMS costs, strict client isolation, and cryptographic auditability. It unifies passwordless authentication (FIDO2 WebAuthn Passkeys), multi-factor authentication (RFC 6238 TOTP), federated identity (OAuth2 Google/GitHub/Apple), high-frequency real-time edge gateways (ephemeral WebSocket/WebRTC tickets), and auditable administration into a single-binary daemon.
 
 ### Zero-Marginal-Cost Identity Architecture
 Traditional enterprise identity stacks depend heavily on SMS aggregators, paid telephony APIs, or recurring per-MAU vendor licensing. These channels introduce recurring variable operational expenses, carrier latency, and severe vulnerability to SIM swapping and SS7 interception. Korgan eliminates recurring credential delivery costs:
@@ -146,7 +153,7 @@ Traditional enterprise identity stacks depend heavily on SMS aggregators, paid t
 
 ### Core Architectural Guarantees
 1. Strict Hexagonal Isolation: Complete architectural decoupling. Domain and application logic are forbidden from importing HTTP frameworks, database drivers, or cache clients.
-2. Zero-Panic Production Codebase: Enforces #![forbid(unsafe_code)] and strict compiler denial flags (clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented). Every fallible branch propagates typed domain errors mapped to RFC 9457 Problem Details.
+2. Zero-Panic Production Codebase: Enforces `unsafe_code = "deny"` at the crate level (with a tightly scoped `#![allow(unsafe_code)]` in `src/security.rs` solely for `libc::setrlimit` and `libc::prctl`) and strict compiler denial flags (`clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, `clippy::todo`, `clippy::unimplemented`). Every fallible branch propagates typed domain errors mapped to RFC 9457 Problem Details.
 3. Cryptographic and Process Memory Hardening: Sensitive credential containers implement zeroize::Zeroize and zeroize::ZeroizeOnDrop. Memory buffers holding candidate secrets or decrypted master keys are wiped upon leaving scope. Process memory is hardened at startup via Linux kernel-level limits (RLIMIT_CORE = 0 and prctl PR_SET_DUMPABLE = 0) to prevent memory dumps and unauthorized debugger attachment.
 
 --------------------------------------------------------------------------------
@@ -197,7 +204,7 @@ Korgan strictly isolates business logic from transport and storage layers:
 | **Outbound Adapters (Infrastructure)** | Persistence, caching, cryptographic implementations | PostgreSQL 17 (SQLx, UUIDv7), Valkey/Redis 8, Argon2id, Ed25519-dalek |
 
 ##### Architectural Rules:
-- **Zero Inward Leakage:** Domain layer has no dependencies on Axum, SQLx, Redis, or external crates.
+- **Zero Inward Leakage:** Domain layer has zero dependencies on Axum, SQLx, Redis, or any transport/persistence framework.
 - **Fail-Closed Strategy:** Session invalidation defaults to blocking access if cache/database state becomes unreachable.
 - **Panic Isolation:** Production paths strictly forbid `unwrap()` and `expect()`, bubbling typed errors via RFC 9457 problem details.
 
@@ -231,9 +238,9 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 | GET /health/ready | Anonymous | HTTP Any | 200 OK | Readiness probe: checks PostgreSQL and Redis connections. Returns 503 on partition. |
 | GET /metrics | Anonymous | HTTP Any | 200 OK | Prometheus metrics exposition endpoint for latency, requests, and active sessions. Moves to a dedicated listener when `server.metrics_addr` is set. |
 | GET /.well-known/jwks.json | Anonymous | HTTP Any | 200 OK | Public JWKS Discovery: serves RFC 7517 / RFC 8037 Ed25519 verifying keys. |
-| GET /openapi.json | Anonymous | HTTP Any | 200 OK | Raw machine-readable OpenAPI 3.1 schema. |
-| GET /api-docs/openapi.json | Anonymous | HTTP Any | 200 OK | Alias for OpenAPI specification. |
-| GET /docs | Anonymous | HTTP Any | 200 OK | Embedded interactive Scalar documentation UI. |
+| GET /openapi.json | Anonymous (dev/staging) | HTTP Any | 200 OK | Raw machine-readable OpenAPI 3.1 schema (disabled by default in production; set `server.expose_docs = true` to enable). |
+| GET /api-docs/openapi.json | Anonymous (dev/staging) | HTTP Any | 200 OK | Alias for OpenAPI specification (disabled by default in production). |
+| GET /docs | Anonymous (dev/staging) | HTTP Any | 200 OK | Embedded interactive Scalar documentation UI (disabled by default in production). |
 | POST /api/v1/auth/register | Anonymous | JSON Body | 201 Created | Registers user account and dispatches email verification token. |
 | POST /api/v1/auth/login | Anonymous | JSON Body (Dual-Mode) | 200 OK | Credential verification. Returns tokens or ephemeral mfa_ticket. |
 | POST /api/v1/auth/mfa/verify | MFA Ticket Required | JSON Body (Dual-Mode) | 200 OK | Exchanges mfa_ticket and TOTP/backup code for access and refresh tokens. |
@@ -241,9 +248,10 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 | POST /api/v1/auth/verify-email | Anonymous | JSON Body | 200 OK | Consumes verification token and transitions user status to active. |
 | POST /api/v1/auth/logout | AuthUser | Dual-Mode (Cookie/Body) | 204 No Content | Revokes active session, writes Redis blacklist entry, and clears client cookies. |
 | POST /api/v1/auth/ws-ticket | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Issues single-use 15-second ephemeral ticket for secure WebSocket/WebRTC handshake. |
-| POST /api/v1/auth/ws-ticket/verify | Anonymous | JSON Body | 200 OK | Gateway verification endpoint: atomically verifies and consumes ticket via GETDEL. |
-| GET /api/v1/auth/oauth/{provider}/url | Anonymous | HTTP GET | 200 OK | Generates signed anti-CSRF state and authorization URL for Google or GitHub. |
-| GET /api/v1/auth/oauth/{provider}/callback | Anonymous | HTTP Query (Dual-Mode) | 200 OK | Validates state, exchanges provider code, links account, and issues tokens. |
+| POST /api/v1/auth/ws-ticket/verify | Gateway Secret (`X-Gateway-Secret` in production) | JSON Body | 200 OK | Gateway verification endpoint: atomically verifies and consumes ticket via GETDEL. |
+| GET /api/v1/auth/oauth/{provider}/url | Anonymous | HTTP GET | 200 OK | Generates signed anti-CSRF state and authorization URL for Google, GitHub, or Apple. |
+| GET /api/v1/auth/oauth/{provider}/callback | Anonymous | HTTP Query (Dual-Mode) | 200 OK | Validates state, exchanges provider code, links account, and issues tokens (Google/GitHub). |
+| POST /api/v1/auth/oauth/{provider}/callback | Anonymous | HTTP Form (`form_post`, Dual-Mode) | 200 OK | Apple Sign-In `form_post` callback: validates state, verifies Apple ID token, and issues tokens. |
 | POST /api/v1/auth/passkeys/register/start | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Initiates WebAuthn registration ceremony. Requires step-up authentication. |
 | POST /api/v1/auth/passkeys/register/finish | AuthUser | Dual-Mode + JSON Body | 201 Created | Verifies authenticator attestation, stores credential ID, and records sign_count. |
 | POST /api/v1/auth/passkeys/login/start | Anonymous | HTTP POST | 200 OK | Initiates discoverable (usernameless) WebAuthn authentication ceremony. |
@@ -259,6 +267,9 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 | DELETE /api/v1/sessions/{id} | AuthUser | Dual-Mode (Cookie/Body) | 204 No Content | Revokes specific session identifier owned by caller. |
 | GET /api/v1/users/me | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Returns authenticated caller's profile. |
 | PATCH /api/v1/users/me | AuthUser | Dual-Mode + JSON Body | 200 OK | Updates user profile attributes (e.g. username) subject to validation. |
+| DELETE /api/v1/users/me | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Schedules KVKK/GDPR account deletion with grace period and revokes active sessions. |
+| POST /api/v1/users/me/deletion/cancel | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Cancels a pending account deletion within the grace period. |
+| GET /api/v1/users/me/export | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Exports caller's personal data bundle (KVKK/GDPR portability). |
 | GET /api/v1/users/me/passkeys | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Lists registered WebAuthn credentials for caller with metadata. |
 | DELETE /api/v1/users/me/passkeys/{id} | AuthUser | Dual-Mode (Cookie/Body) | 204 No Content | Deletes specific registered passkey credential by UUID. |
 | GET /api/v1/admin/users | AdminUser | Dual-Mode (Cookie/Body) | 200 OK | Paginated user management table with query filtering by status, email, username. |
@@ -314,48 +325,11 @@ All CI/CD checks pass locally with zero warnings and zero errors under strict de
 | Code Formatting | cargo fmt --all -- --check | Asserts compliance with standard Rust formatting | Clean (0 diff) |
 | Static Analysis & Lints | SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings | Denies all warnings, clippy panics, and unwrap/expect calls | Clean (0 warnings, 0 errors) |
 | Dependency Vulnerability Audit | cargo audit --deny warnings | Scans Cargo.lock against the RustSec Advisory Database | Clean (0 vulnerabilities across 455 crates) |
-| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 383 passed, 0 failed (plus 16 real-PostgreSQL tests run with `make test-db`) |
+| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 446 passed, 0 failed (plus 18 real-PostgreSQL and 5 real-Redis tests) |
 
 --------------------------------------------------------------------------------
 
-## 9. Quickstart and Deployment
-
-### 1. Environment Setup
-```bash
-# Clone repository
-git clone https://github.com/angrytisback/korgan.git
-cd korgan
-
-# Generate Ed25519 PKCS#8 PEM and AES-256-GCM Master Key
-ED_KEY=$(openssl genpkey -algorithm ed25519 | awk '{printf "%s\\n", $0}')
-AES_KEY=$(openssl rand -base64 32)
-
-cp .env.example .env
-sed -i "s|KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM=.*|KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM=$ED_KEY|" .env
-sed -i "s|KORGAN__CRYPTO__AES_MASTER_KEY=.*|KORGAN__CRYPTO__AES_MASTER_KEY=$AES_KEY|" .env
-```
-
-### 2. Infrastructure Boot
-```bash
-# Start PostgreSQL 17, Valkey/Redis 8, and Mailpit
-docker compose up -d
-
-# Database migrations are applied automatically at startup
-# (database.run_migrations = true). To run them manually instead, set
-# KORGAN__DATABASE__RUN_MIGRATIONS=false and use: cargo sqlx migrate run
-
-# Bootstrap initial superadmin
-cargo run -- bootstrap --email superadmin@korgan.local --password "SuperAdminSecret123!"
-
-# Run production server
-cargo run --release
-```
-
-Interactive documentation is available immediately at http://localhost:8080/docs.
-
---------------------------------------------------------------------------------
-
-## 10. Documentation
+## 9. Documentation
 
 - [Architecture & Cryptographic Data Flow](ARCHITECTURE.md)
 - [Vision & Industry Standards](docs/01_VISION_AND_STANDARDS.md)
@@ -371,7 +345,7 @@ Interactive documentation is available immediately at http://localhost:8080/docs
 
 --------------------------------------------------------------------------------
 
-## 11. Security Policy and License
+## 10. Security Policy and License
 
 ### Vulnerability Disclosure
 For security disclosures, please consult SECURITY.md. Direct all sensitive vulnerability reports to eigen@teapot-dev.com.
