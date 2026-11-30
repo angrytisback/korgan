@@ -39,7 +39,7 @@ jobs:
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543
 
       - name: Check supply-chain bans, licenses, and advisories
-        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
 
