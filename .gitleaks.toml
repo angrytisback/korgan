@@ -32,3 +32,10 @@ description = "PEM boundary string literals in src/adapters/outbound/oauth/apple
 regexes = [
   '''-----BEGIN PRIVATE KEY-----"\s*\{\s*inside = true;\s*continue;\s*\}\s*if trimmed == "-----END PRIVATE KEY-----''',
 ]
+
+[[allowlists]]
+description = "Signed Apple id_token test vectors in src/adapters/outbound/oauth/apple_test_vectors.rs: RS256 JWTs for the throw-away key id TESTKID1 whose private key was discarded; they authenticate nothing."
+regexes = [
+  '''eyJhbGciOiJSUzI1NiIsImtpZCI6IlRFU1RLSUQxIn0\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+''',
+]
+
