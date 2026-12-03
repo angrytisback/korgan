@@ -9,6 +9,10 @@ use crate::ports::errors::PortError;
 /// Maximum allowed response body size for outbound HTTP requests (64 KB).
 pub const MAX_OUTBOUND_RESPONSE_BYTES: usize = 64 * 1024;
 
+/// `User-Agent` sent by every outbound client unless it sets its own. Several providers
+/// (Resend, GitHub) reject requests that carry none, and reqwest sends none by default.
+const DEFAULT_USER_AGENT: &str = concat!("korgan/", env!("CARGO_PKG_VERSION"));
+
 /// Maximum length of sanitized upstream error snippets included in diagnostics.
 const MAX_ERROR_SNIPPET_CHARS: usize = 256;
 
@@ -59,6 +63,7 @@ pub fn sanitize_upstream_error_body(bytes: &[u8]) -> String {
 pub fn create_hardened_client_builder(allow_http: bool) -> reqwest::ClientBuilder {
     #[allow(unused_mut)]
     let mut builder = Client::builder()
+        .user_agent(DEFAULT_USER_AGENT)
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(16)
@@ -155,6 +160,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn hardened_client_identifies_itself_with_a_user_agent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buf = vec![0u8; 2048];
+            let read = socket.read(&mut buf).await?;
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await?;
+            buf.truncate(read);
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf).to_lowercase())
+        });
+
+        let client = create_hardened_client("test-service", true)?;
+        client.get(format!("http://{addr}/")).send().await?;
+        let request = server.await??;
+
+        assert!(
+            request.contains(&format!("user-agent: {DEFAULT_USER_AGENT}")),
+            "missing default user agent: {request}"
+        );
+        Ok(())
     }
 
     #[test]
