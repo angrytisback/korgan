@@ -284,6 +284,15 @@ mod tests {
             request.starts_with("GET /range/5BAA6 HTTP/1.1"),
             "unexpected request line: {request}"
         );
+        assert_eq!(
+            request.matches("user-agent:").count(),
+            1,
+            "exactly one user agent expected: {request}"
+        );
+        assert!(
+            request.contains("user-agent: korgan-security-checker/"),
+            "{request}"
+        );
         Ok(())
     }
 

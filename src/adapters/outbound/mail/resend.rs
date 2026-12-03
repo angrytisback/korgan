@@ -147,6 +147,51 @@ impl MailProvider for ResendMailProvider {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn send_email_posts_to_the_emails_endpoint_with_credentials_and_user_agent()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buf = vec![0u8; 4096];
+            let read = socket.read(&mut buf).await?;
+            let body = r#"{"id":"1"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            buf.truncate(read);
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf).to_lowercase())
+        });
+
+        let provider = ResendMailProvider::with_api_url(
+            "no-reply@example.com",
+            base,
+            SecretString::new("re_test".into()),
+        )?;
+        provider
+            .send_email(
+                &EmailAddress::parse("user@example.com")?,
+                "subject",
+                "text",
+                "<p>html</p>",
+            )
+            .await?;
+        let request = server.await??;
+
+        assert!(request.starts_with("post /emails http/1.1"), "{request}");
+        assert!(
+            request.contains("authorization: bearer re_test"),
+            "{request}"
+        );
+        assert!(request.contains("user-agent: korgan/"), "{request}");
+        Ok(())
+    }
+
     #[test]
     fn resend_provider_redacts_api_key_in_debug() -> Result<(), Box<dyn std::error::Error>> {
         let provider =
