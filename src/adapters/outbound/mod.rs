@@ -14,3 +14,5 @@ pub mod mail;
 pub mod oauth;
 pub mod postgres;
 pub mod redis;
+#[cfg(test)]
+pub(crate) mod test_support;

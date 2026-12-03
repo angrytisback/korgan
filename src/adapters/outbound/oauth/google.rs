@@ -271,4 +271,74 @@ mod tests {
         assert_eq!(info.email_verified, None);
         Ok(())
     }
+
+    #[tokio::test]
+    async fn exchange_code_speaks_the_google_protocol() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::adapters::outbound::test_support::{Canned, serve_script};
+
+        let (base, server) = serve_script(vec![
+            Canned::ok(r#"{"access_token":"ya29.abc","expires_in":3599,"scope":"openid email profile","token_type":"Bearer","id_token":"eyJ.fake.jwt"}"#),
+            Canned::ok(r#"{"sub":"110169484474386276334","name":"Ada Lovelace","given_name":"Ada","picture":"https://lh3.googleusercontent.com/a/x","email":"ada@example.com","email_verified":true,"locale":"en"}"#),
+        ])
+        .await?;
+        let adapter = GoogleOAuthAdapter::with_endpoints(
+            "cid",
+            SecretString::from("csecret"),
+            "https://app.example.com/cb",
+            format!("{base}/auth"),
+            format!("{base}/token"),
+            format!("{base}/v1/userinfo"),
+        )?;
+
+        let profile = adapter.exchange_code("the-code", "the-verifier").await?;
+        let requests = server.await??;
+
+        assert_eq!(profile.provider_user_id, "110169484474386276334");
+        assert_eq!(profile.email.as_str(), "ada@example.com");
+        let [token, userinfo] = requests.as_slice() else {
+            return Err("expected two requests".into());
+        };
+        assert!(token.starts_with("post /token "), "{token}");
+        assert!(
+            token.contains("application/x-www-form-urlencoded"),
+            "{token}"
+        );
+        assert!(token.contains("grant_type=authorization_code"), "{token}");
+        assert!(token.contains("code_verifier=the-verifier"), "{token}");
+        assert!(token.contains("user-agent: "), "{token}");
+        assert!(userinfo.starts_with("get /v1/userinfo "), "{userinfo}");
+        assert!(
+            userinfo.contains("authorization: bearer ya29.abc"),
+            "{userinfo}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unverified_google_email_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::adapters::outbound::test_support::{Canned, serve_script};
+
+        let (base, server) = serve_script(vec![
+            Canned::ok(r#"{"access_token":"ya29.abc","token_type":"Bearer"}"#),
+            Canned::ok(r#"{"sub":"1","email":"x@example.com","email_verified":false}"#),
+        ])
+        .await?;
+        let adapter = GoogleOAuthAdapter::with_endpoints(
+            "cid",
+            SecretString::from("csecret"),
+            "https://app.example.com/cb",
+            format!("{base}/auth"),
+            format!("{base}/token"),
+            format!("{base}/v1/userinfo"),
+        )?;
+
+        let result = adapter.exchange_code("c", "v").await;
+        server.await??;
+
+        assert!(
+            matches!(result, Err(PortError::Cryptography(_))),
+            "{result:?}"
+        );
+        Ok(())
+    }
 }
