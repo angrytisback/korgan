@@ -98,7 +98,11 @@ impl ResetPasswordUseCase {
         }
 
         let hibp_res = self.hibp_client.is_password_breached(&raw_password).await;
-        let _ = self.token_store.delete_token(&inflight_key).await;
+        // Best effort: the in-flight marker expires on its own TTL, so a failed delete
+        // only delays a retry. It must not mask the HIBP verdict below.
+        if let Err(error) = self.token_store.delete_token(&inflight_key).await {
+            tracing::warn!(%error, "failed to release the password reset in-flight marker");
+        }
         if hibp_res? {
             return Err(AppError::Validation(vec![FieldViolation::new(
                 "new_password",
