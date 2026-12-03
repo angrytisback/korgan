@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit. `hibp.api_url` stays the API base URL; a trailing `/range` is tolerated. The HIBP client now
   has its own 256 KiB response ceiling.
 
+- Fixed false "chain broken" results from `korgan audit verify` under load. Entries chained within
+  the same microsecond (batch drains) were stored with identical `created_at`, so the chronological
+  order used for verification no longer followed the hash chain. Chain timestamps are now truncated to
+  the stored microsecond precision and strictly increasing, the chain tail is located by following
+  links, and the verifier checks entries that share a timestamp in chain order, so existing data is
+  verified correctly. Tampering inside such a group is still detected. No schema or hash change.
+- Every outbound HTTP client now sends a `User-Agent` (Resend and GitHub reject requests without one).
+
 ### Changed
 - Split `src/config.rs` into `config/mod.rs` (types and loading) and `config/validate.rs`
   (validation rules). The public `korgan::config` API is unchanged.

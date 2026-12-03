@@ -1431,3 +1431,62 @@ async fn account_deletion_lifecycle_and_unverified_purge() -> TestResult {
 
     db.drop_db().await
 }
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn legacy_entries_with_tied_timestamps_verify_and_extend_correctly() -> TestResult {
+    use korgan::application::use_cases::admin::{AuditVerificationResult, VerifyAuditChainUseCase};
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let repo = std::sync::Arc::new(PostgresAuditLogRepository::new(db.pool.clone()));
+
+    // Simulate data written before timestamps were strictly increasing at microsecond
+    // precision: many entries chained at the SAME created_at, whose id order is the REVERSE
+    // of the chain order (ids ascend with creation, the chain is built from the last one).
+    let mut entries: Vec<AuditLog> = (0..40).map(entry).collect();
+    let stamp = chrono::DateTime::from_timestamp_micros(1_800_000_000_123_456).ok_or("stamp")?;
+    let mut prev: Option<String> = None;
+    for e in entries.iter_mut().rev() {
+        e.chain_with_timestamp(prev.as_deref(), stamp);
+        prev = e.entry_hash.clone();
+    }
+    let tail_hash = entries.first().and_then(|e| e.entry_hash.clone());
+    for e in &entries {
+        sqlx::query(
+            "INSERT INTO audit_logs (id, user_id, actor_ip, user_agent, request_id, event_type, \
+             event_status, metadata, prev_hash, entry_hash, created_at) \
+             VALUES ($1, NULL, NULL, NULL, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(e.id.to_uuid())
+        .bind(e.request_id.to_uuid())
+        .bind(&e.event_type)
+        .bind(e.event_status.as_str())
+        .bind(&e.metadata)
+        .bind(e.prev_hash.as_deref())
+        .bind(e.entry_hash.as_deref())
+        .bind(e.created_at)
+        .execute(&db.pool)
+        .await?;
+    }
+
+    let verifier = VerifyAuditChainUseCase::new(repo.clone());
+    assert_eq!(
+        verifier.execute().await?,
+        AuditVerificationResult::Valid { verified_count: 40 },
+        "a legacy tie group must verify in chain order"
+    );
+
+    // New entries must extend the true tail, not whichever tied row has the largest id.
+    assert_eq!(repo.find_latest_entry_hash().await?, tail_hash);
+    for n in 100..105 {
+        repo.enqueue(&entry(n)).await?;
+    }
+    repo.drain(50).await?;
+    assert_eq!(
+        verifier.execute().await?,
+        AuditVerificationResult::Valid { verified_count: 45 }
+    );
+
+    db.drop_db().await
+}
