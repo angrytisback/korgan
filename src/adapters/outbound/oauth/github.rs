@@ -344,4 +344,80 @@ mod tests {
 
         assert!(selected.is_none());
     }
+
+    #[tokio::test]
+    async fn exchange_code_speaks_the_github_protocol() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::adapters::outbound::test_support::{Canned, serve_script};
+
+        let user = r#"{"login":"octocat","id":583231,"node_id":"MDQ6VXNlcjU4MzIzMQ==","avatar_url":"https://avatars.githubusercontent.com/u/583231","type":"User","site_admin":false,"name":"The Octocat","email":null,"public_repos":8}"#;
+        let emails = r#"[{"email":"octocat@users.noreply.github.com","primary":false,"verified":true,"visibility":null},{"email":"octocat@example.com","primary":true,"verified":true,"visibility":"public"}]"#;
+        let (base, server) = serve_script(vec![
+            Canned::ok(r#"{"access_token":"gho_abc","scope":"user:email","token_type":"bearer"}"#),
+            Canned::ok(user),
+            Canned::ok(emails),
+        ])
+        .await?;
+        let adapter = GithubOAuthAdapter::with_endpoints(
+            "cid",
+            SecretString::from("csecret"),
+            "https://app.example.com/cb",
+            format!("{base}/authorize"),
+            format!("{base}/login/oauth/access_token"),
+            format!("{base}/user"),
+            format!("{base}/user/emails"),
+        )?;
+
+        let profile = adapter.exchange_code("the-code", "the-verifier").await?;
+        let requests = server.await??;
+
+        assert_eq!(profile.provider_user_id, "583231");
+        assert_eq!(profile.email.as_str(), "octocat@example.com");
+        assert_eq!(profile.name.as_deref(), Some("The Octocat"));
+        let [token, user, emails] = requests.as_slice() else {
+            return Err("expected three requests".into());
+        };
+        assert!(
+            token.starts_with("post /login/oauth/access_token "),
+            "{token}"
+        );
+        assert!(token.contains("accept: application/json"), "{token}");
+        assert!(token.contains("user-agent: "), "{token}");
+        assert!(token.contains("code=the-code"), "{token}");
+        assert!(token.contains("code_verifier=the-verifier"), "{token}");
+        assert!(user.starts_with("get /user "), "{user}");
+        assert!(user.contains("authorization: bearer gho_abc"), "{user}");
+        assert!(user.contains("user-agent: "), "{user}");
+        assert!(emails.starts_with("get /user/emails "), "{emails}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_200_error_body_from_the_token_endpoint_is_an_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::adapters::outbound::test_support::{Canned, serve_script};
+
+        // GitHub reports a bad or expired code with HTTP 200 and an `error` field.
+        let (base, server) = serve_script(vec![Canned::ok(
+            r#"{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}"#,
+        )])
+        .await?;
+        let adapter = GithubOAuthAdapter::with_endpoints(
+            "cid",
+            SecretString::from("csecret"),
+            "https://app.example.com/cb",
+            format!("{base}/authorize"),
+            format!("{base}/token"),
+            format!("{base}/user"),
+            format!("{base}/user/emails"),
+        )?;
+
+        let result = adapter.exchange_code("stale", "verifier").await;
+        server.await??;
+
+        assert!(
+            matches!(result, Err(PortError::ExternalService { .. })),
+            "{result:?}"
+        );
+        Ok(())
+    }
 }
