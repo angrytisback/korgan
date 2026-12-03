@@ -784,4 +784,91 @@ mod tests {
         );
         Ok(())
     }
+
+    use crate::adapters::outbound::oauth::apple_test_vectors as vectors;
+    use crate::adapters::outbound::test_support::{Canned, serve_script};
+
+    /// Runs the full exchange against a loopback server that serves `id_token` from the
+    /// token endpoint and the test JWKS (`kid` configurable) from the key endpoint.
+    async fn exchange_with(
+        id_token: &str,
+        jwks_kid: &str,
+    ) -> Result<Result<OAuthProfile, PortError>, Box<dyn std::error::Error>> {
+        let token_body =
+            format!(r#"{{"access_token":"a","token_type":"Bearer","id_token":"{id_token}"}}"#);
+        let jwks_body = format!(
+            r#"{{"keys":[{{"kty":"RSA","kid":"{jwks_kid}","use":"sig","alg":"RS256","n":"{}","e":"{}"}}]}}"#,
+            vectors::JWK_N,
+            vectors::JWK_E
+        );
+        let (base, server) =
+            serve_script(vec![Canned::ok(&token_body), Canned::ok(&jwks_body)]).await?;
+        let adapter = AppleOAuthAdapter::with_endpoints(
+            vectors::CLIENT_ID,
+            "TEAMID1234",
+            "KEYID12345",
+            &generate_test_p256_pem()?,
+            "https://app.example/cb",
+            format!("{base}/auth"),
+            format!("{base}/token"),
+            format!("{base}/keys"),
+        )?;
+        let result = adapter.exchange_code("the-code", "the-verifier").await;
+        // The JWKS request is only made when the token endpoint answered successfully and
+        // the id_token parsed; abort the server task otherwise instead of waiting for it.
+        server.abort();
+        Ok(result)
+    }
+
+    #[tokio::test]
+    async fn a_correctly_signed_id_token_yields_the_profile()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = exchange_with(vectors::VALID, vectors::KID).await??;
+        assert_eq!(profile.provider_user_id, "001234.abcdef0123456789.5678");
+        assert_eq!(profile.email.as_str(), "user@privaterelay.appleid.com");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn id_tokens_that_must_not_be_trusted_are_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (label, token) in [
+            ("wrong audience", vectors::WRONG_AUDIENCE),
+            ("wrong issuer", vectors::WRONG_ISSUER),
+            ("expired", vectors::EXPIRED),
+            ("unverified email", vectors::UNVERIFIED_EMAIL),
+            ("missing email", vectors::NO_EMAIL),
+        ] {
+            let result = exchange_with(token, vectors::KID).await?;
+            assert!(
+                matches!(result, Err(PortError::Cryptography(_))),
+                "{label} must be rejected as a security failure, got {result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tampered_or_unknown_key_id_tokens_are_rejected()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Swap in the payload of a different (validly signed) token: signature no longer matches.
+        let mut parts = vectors::VALID.split('.');
+        let (header, _, signature) = (
+            parts.next().ok_or("header")?,
+            parts.next().ok_or("payload")?,
+            parts.next().ok_or("signature")?,
+        );
+        let other_payload = vectors::WRONG_AUDIENCE.split('.').nth(1).ok_or("payload")?;
+        let forged = format!("{header}.{other_payload}.{signature}");
+        let result = exchange_with(&forged, vectors::KID).await?;
+        assert!(
+            matches!(result, Err(PortError::Cryptography(_))),
+            "forged token accepted: {result:?}"
+        );
+
+        // The signing key is not in Apple's published set.
+        let result = exchange_with(vectors::VALID, "SOMEOTHERKID").await?;
+        assert!(result.is_err(), "unknown kid accepted: {result:?}");
+        Ok(())
+    }
 }

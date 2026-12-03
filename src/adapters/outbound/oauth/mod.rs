@@ -9,3 +9,5 @@ pub use apple::AppleOAuthAdapter;
 pub use github::GithubOAuthAdapter;
 pub use google::GoogleOAuthAdapter;
 pub use noop::NoopOAuthProvider;
+#[cfg(test)]
+mod apple_test_vectors;
