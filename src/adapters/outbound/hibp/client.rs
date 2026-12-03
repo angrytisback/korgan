@@ -111,7 +111,7 @@ impl ReqwestHibpClient {
     async fn query_range(&self, password: &RawPassword) -> Result<bool, PortError> {
         let (prefix, raw_suffix) = Self::compute_prefix_and_suffix(password);
         let suffix = Zeroizing::new(raw_suffix);
-        let url = format!("{}/{prefix}", self.endpoint.trim_end_matches('/'));
+        let url = range_url(&self.endpoint, &prefix);
 
         let response = self.client.get(&url).send().await.map_err(|e| {
             PortError::external_service(
@@ -143,6 +143,16 @@ impl ReqwestHibpClient {
 
         Ok(range_body_contains_suffix(body, suffix.as_bytes()))
     }
+}
+
+/// Builds the k-Anonymity range URL `<base>/range/<prefix>`.
+///
+/// `endpoint` is the API base (`https://api.pwnedpasswords.com`); a trailing `/range` is
+/// tolerated so that an endpoint already pointing at the range API is not doubled up.
+fn range_url(endpoint: &str, prefix: &str) -> String {
+    let base = endpoint.trim_end_matches('/');
+    let base = base.strip_suffix("/range").unwrap_or(base);
+    format!("{base}/range/{prefix}")
 }
 
 /// Returns `true` when `body` (an HIBP range response) lists `suffix` with a
@@ -208,6 +218,56 @@ mod tests {
 
         assert_eq!(prefix, "5BAA6");
         assert_eq!(suffix, "1E4C9B93F3F0682250B6CF8331B7EE68FD8");
+        Ok(())
+    }
+
+    #[test]
+    fn range_url_targets_the_range_endpoint_exactly_once() {
+        for endpoint in [
+            "https://api.pwnedpasswords.com",
+            "https://api.pwnedpasswords.com/",
+            "https://api.pwnedpasswords.com/range",
+            "https://api.pwnedpasswords.com/range/",
+        ] {
+            assert_eq!(
+                range_url(endpoint, "5BAA6"),
+                "https://api.pwnedpasswords.com/range/5BAA6",
+                "endpoint {endpoint}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn client_requests_the_range_path_on_the_wire() -> TestResult {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buf = vec![0u8; 2048];
+            let read = socket.read(&mut buf).await?;
+            let body = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await?;
+            buf.truncate(read);
+            Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf).into_owned())
+        });
+
+        let client = ReqwestHibpClient::with_options(endpoint, Duration::from_secs(5), false)?;
+        let breached = client
+            .is_password_breached(&RawPassword::new("password")?)
+            .await?;
+        let request = server.await??;
+
+        assert!(breached);
+        assert!(
+            request.starts_with("GET /range/5BAA6 HTTP/1.1"),
+            "unexpected request line: {request}"
+        );
         Ok(())
     }
 
