@@ -11,3 +11,4 @@
 | [0007](0007-embedded-migrations-on-startup.md) | Embedded migrations on startup | Accepted |
 | [0008](0008-per-endpoint-rate-limits.md) | Per-endpoint rate limits | Accepted |
 | [0009](0009-unit-of-work-and-atomic-audit.md) | Unit of work and atomic audit | Accepted |
+| [0010](0010-keep-single-crate-for-now.md) | Keep a single crate; enforce boundaries with the linter | Accepted |
