@@ -1144,3 +1144,290 @@ async fn enable_mfa_never_replaces_an_already_verified_factor() -> TestResult {
 
     db.drop_db().await
 }
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn username_lookup_listing_and_admin_presence_queries() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+
+    assert!(!users.has_admin_user().await?);
+    assert_eq!(users.count_all().await?, 0);
+
+    let u1 = new_user(201)?;
+    let u2 = new_user(202)?;
+    let u3 = new_user(203)?;
+    for u in [&u1, &u2, &u3] {
+        users.create(u).await?;
+    }
+
+    let found = users
+        .find_by_username(&Username::new("real202")?)
+        .await?
+        .ok_or("username lookup missed")?;
+    assert_eq!(found.id, u2.id);
+    assert!(
+        users
+            .find_by_username(&Username::new("nobody")?)
+            .await?
+            .is_none()
+    );
+
+    // Rename, clear, then conflict and not-found paths.
+    users
+        .update_username(&u1.id, Some(&Username::new("renamed201")?))
+        .await?;
+    assert!(
+        users
+            .find_by_username(&Username::new("renamed201")?)
+            .await?
+            .is_some()
+    );
+    users.update_username(&u1.id, None).await?;
+    assert!(
+        users
+            .find_by_id(&u1.id)
+            .await?
+            .ok_or("user missing")?
+            .username
+            .is_none()
+    );
+    let taken = users
+        .update_username(&u1.id, Some(&Username::new("real202")?))
+        .await;
+    assert!(
+        matches!(taken, Err(PortError::Conflict { .. })),
+        "duplicate username must be a conflict, got {taken:?}"
+    );
+    let missing = users
+        .update_username(&UserId::new(), Some(&Username::new("ghost")?))
+        .await;
+    assert!(matches!(missing, Err(PortError::NotFound { .. })));
+
+    // Pagination: stable, disjoint pages that together cover every row exactly once.
+    assert_eq!(users.count_all().await?, 3);
+    let page1 = users.list_paginated(2, 0).await?;
+    let page2 = users.list_paginated(2, 2).await?;
+    assert_eq!((page1.len(), page2.len()), (2, 1));
+    let mut ids: Vec<_> = page1.iter().chain(&page2).map(|u| u.id).collect();
+    ids.sort_by_key(|id| id.to_uuid());
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+    assert!(users.list_paginated(10, 3).await?.is_empty());
+
+    sqlx::query("UPDATE users SET role = 'admin' WHERE id = $1")
+        .bind(u3.id.to_uuid())
+        .execute(&db.pool)
+        .await?;
+    assert!(users.has_admin_user().await?);
+
+    db.drop_db().await
+}
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn failed_login_counter_lockout_and_backup_codes_are_atomic() -> TestResult {
+    use korgan::domain::entities::UserMfa;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+
+    let mut user = new_user(301)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+
+    let now = chrono::Utc::now();
+    let until = now + chrono::Duration::minutes(15);
+
+    // Sequential: lock engages exactly when the threshold is reached.
+    assert_eq!(
+        users
+            .record_failed_login_atomic(&user.id, 3, until, now)
+            .await?,
+        (1, None)
+    );
+    assert_eq!(
+        users
+            .record_failed_login_atomic(&user.id, 3, until, now)
+            .await?,
+        (2, None)
+    );
+    let (attempts, locked) = users
+        .record_failed_login_atomic(&user.id, 3, until, now)
+        .await?;
+    assert_eq!(attempts, 3);
+    assert_eq!(
+        locked.map(|t| t.timestamp_micros()),
+        Some(until.timestamp_micros())
+    );
+
+    users.reset_failed_logins(&user.id, now).await?;
+    let reset = users.find_by_id(&user.id).await?.ok_or("user missing")?;
+    assert_eq!(reset.failed_login_attempts, 0);
+    assert!(reset.locked_until.is_none());
+
+    // Concurrent failures never lose an increment.
+    let mut tasks = Vec::new();
+    for _ in 0..12 {
+        let repo = users.clone();
+        let id = user.id;
+        tasks.push(tokio::spawn(async move {
+            repo.record_failed_login_atomic(&id, 1_000, until, now)
+                .await
+        }));
+    }
+    for task in tasks {
+        task.await??;
+    }
+    assert_eq!(
+        users
+            .find_by_id(&user.id)
+            .await?
+            .ok_or("user missing")?
+            .failed_login_attempts,
+        12
+    );
+
+    let unknown = users
+        .record_failed_login_atomic(&UserId::new(), 3, until, now)
+        .await;
+    assert!(matches!(unknown, Err(PortError::NotFound { .. })));
+
+    // Backup codes: unverified factors consume nothing; a verified code is single-use
+    // even when many requests race for it.
+    let mut mfa = UserMfa::new(
+        user.id,
+        b"secret".to_vec(),
+        [7u8; 12],
+        vec!["code-a".to_owned(), "code-b".to_owned()],
+    );
+    users.save_mfa(&mfa).await?;
+    assert!(!users.consume_backup_code(&user.id, "code-a").await?);
+    mfa.verified_at = Some(chrono::Utc::now());
+    sqlx::query("UPDATE user_mfa SET verified_at = NOW() WHERE user_id = $1")
+        .bind(user.id.to_uuid())
+        .execute(&db.pool)
+        .await?;
+
+    let mut racers = Vec::new();
+    for _ in 0..8 {
+        let repo = users.clone();
+        let id = user.id;
+        racers.push(tokio::spawn(async move {
+            repo.consume_backup_code(&id, "code-a").await
+        }));
+    }
+    let mut winners = 0;
+    for racer in racers {
+        if racer.await?? {
+            winners += 1;
+        }
+    }
+    assert_eq!(winners, 1, "a backup code must be consumable exactly once");
+    assert!(users.consume_backup_code(&user.id, "code-b").await?);
+    assert!(!users.consume_backup_code(&user.id, "code-b").await?);
+
+    db.drop_db().await
+}
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn account_deletion_lifecycle_and_unverified_purge() -> TestResult {
+    use korgan::domain::entities::AccountStatus;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let sessions = PostgresSessionRepository::new(db.pool.clone());
+
+    let mut active = new_user(401)?;
+    active.status = AccountStatus::Active;
+    users.create(&active).await?;
+    // Sessions can only be opened for active accounts, so create it up front.
+    let session = Session::new(
+        active.id,
+        "hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        Some("agent".to_owned()),
+        Some("device".to_owned()),
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&session).await?;
+
+    let unverified = new_user(402)?;
+    users.create(&unverified).await?;
+
+    let now = chrono::Utc::now();
+    let due = now + chrono::Duration::days(7);
+
+    // Only an active account can be scheduled; the second call is a no-op.
+    assert!(!users.schedule_deletion(&unverified.id, due, now).await?);
+    assert!(users.schedule_deletion(&active.id, due, now).await?);
+    assert!(!users.schedule_deletion(&active.id, due, now).await?);
+    let pending = users.find_by_id(&active.id).await?.ok_or("user missing")?;
+    assert_eq!(pending.status, AccountStatus::PendingDeletion);
+
+    // Cancel inside the grace period restores the account.
+    assert!(users.cancel_deletion(&active.id, now).await?);
+    assert!(!users.cancel_deletion(&active.id, now).await?);
+    assert!(users.schedule_deletion(&active.id, due, now).await?);
+
+    // Not due yet: neither listed nor purgeable.
+    assert!(users.find_due_for_deletion(now, 10).await?.is_empty());
+    assert!(
+        users
+            .anonymize_and_purge_user(&active.id, now)
+            .await?
+            .is_none()
+    );
+
+    // Past the grace period cancelling is refused and the account is listed as due.
+    let after = due + chrono::Duration::seconds(1);
+    assert!(!users.cancel_deletion(&active.id, after).await?);
+    assert_eq!(
+        users.find_due_for_deletion(after, 10).await?,
+        vec![active.id]
+    );
+    assert!(users.find_due_for_deletion(after, 0).await?.is_empty());
+
+    let purged = users
+        .anonymize_and_purge_user(&active.id, after)
+        .await?
+        .ok_or("due account was not purged")?;
+    assert_eq!(purged, vec![session.id]);
+    assert!(sessions.find_by_id(&session.id).await?.is_none());
+    let anon = users
+        .find_by_id(&active.id)
+        .await?
+        .ok_or("row must remain")?;
+    assert_eq!(anon.status, AccountStatus::Deactivated);
+    assert!(anon.username.is_none() && anon.password_hash.is_none());
+    assert!(anon.email.as_str().ends_with("@anonymized.invalid"));
+    assert!(
+        users
+            .anonymize_and_purge_user(&active.id, after)
+            .await?
+            .is_none()
+    );
+
+    // Unverified purge honours the cut-off and the batch cap, and never touches
+    // verified accounts.
+    let mut extra = new_user(403)?;
+    extra.status = AccountStatus::Unverified;
+    users.create(&extra).await?;
+    let future = chrono::Utc::now() + chrono::Duration::hours(1);
+    assert_eq!(
+        users
+            .purge_expired_unverified(now - chrono::Duration::days(1), 10)
+            .await?,
+        0
+    );
+    assert_eq!(users.purge_expired_unverified(future, 1).await?, 1);
+    assert_eq!(users.purge_expired_unverified(future, 10).await?, 1);
+    assert_eq!(users.purge_expired_unverified(future, 10).await?, 0);
+    assert!(users.find_by_id(&active.id).await?.is_some());
+
+    db.drop_db().await
+}
