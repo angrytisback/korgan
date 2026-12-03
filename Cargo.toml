@@ -61,6 +61,11 @@ metrics = "0.24.6"
 metrics-exporter-prometheus = "0.18.3"
 clap = { version = "4.6.7", features = ["derive"] }
 
+# `redis` is never imported directly: the rate limiter uses `deadpool_redis::redis::Script`, and
+# this entry only enables the crate's `script` feature through Cargo feature unification.
+[package.metadata.cargo-machete]
+ignored = ["redis"]
+
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
