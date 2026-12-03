@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Fixed breached-password screening (HIBP) never taking effect with the default configuration:
+  the client requested `<api_url>/<prefix>` instead of `<api_url>/range/<prefix>` (HTTP 400, skipped
+  silently under `hibp.fail_open`), and padded range responses exceeded the generic 64 KiB outbound
+  limit. `hibp.api_url` stays the API base URL; a trailing `/range` is tolerated. The HIBP client now
+  has its own 256 KiB response ceiling.
+
+### Changed
+- Split `src/config.rs` into `config/mod.rs` (types and loading) and `config/validate.rs`
+  (validation rules). The public `korgan::config` API is unchanged.
+- A failed release of the password-reset in-flight marker is now logged instead of discarded.
+
+### Added
+- ADR 0010: keep a single crate and enforce layering with `scripts/check_boundaries.py`.
+- Real-PostgreSQL tests for username, listing, lockout, backup-code and account-deletion queries.
+
 ## [0.26.2] - 2026-11-29
 
 ### Security
