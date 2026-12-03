@@ -49,11 +49,50 @@ Korgan supports two primary production deployment models without code changes:
 
 ---
 
-## 3. Core Security Invariants & Lifecycle Controls
+## 3. Technology Stack & Cryptographic Primitives
 
-* **Dual-Mode Token Isolation:** In `web` client mode (or `cookie_only` policy), raw `access_token` and `refresh_token` are strictly omitted from JSON responses across all authentication endpoints (`login`, `mfa/verify`, `refresh`, `oauth/callback`, `passkeys/login/finish`) and delivered exclusively via RFC 6265bis `__Host-` `HttpOnly; Secure; SameSite=Strict` cookies. Accounts with MFA enabled never receive tokens from a first factor alone, whether that factor is a password or a federated (OAuth) login: the endpoint answers with a single-use `mfa_ticket` (which remembers the first factor, so the resulting session carries `amr` `["pwd"|"oauth", "mfa"]`) and tokens are issued only by `POST /auth/mfa/verify`.
-* **Zero-Downtime JWKS Rotation:** `Ed25519JwtService` publishes the active signing key alongside retired verifying keys configured via `KORGAN__CRYPTO__PREVIOUS_ED25519_PUBLIC_KEYS` (`ZeroizeOnDrop`), resolving tokens by JWT `kid`.
+* **Language & Runtime:** Rust 2024 Edition (`rust-version = "1.94"`), asynchronous Tokio runtime, Axum HTTP framework.
+* **Persistence & Caching:** PostgreSQL 16+ via `sqlx` (compile-time checked queries with `SQLX_OFFLINE=true` and embedded migrations) and Redis 7+ via `deadpool-redis` (fail-closed architecture, `EVALSHA` script caching, native `GETDEL`/`SET NX EX`, and pipelined batch blacklisting with exponential backoff).
+* **Cryptography:** `ed25519-dalek` (EdDSA RFC 9068 access tokens), `argon2` (Argon2id with bounded Tokio semaphore and 3-second overload timeout), `aes-gcm` (AES-256-GCM with 12-byte random nonces and `key_id` versioning for TOTP secrets at rest), `webauthn-rs` (FIDO2/Passkeys), `totp-rs` (RFC 6238), `zeroize` & `secrecy` (memory sanitization).
+* **OS-Level Memory Hardening:** Process hardening (`RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`) executes before network socket binding.
+
+---
+
+## 4. Core Security Invariants & Lifecycle Controls
+
+* **Dual-Mode Token Isolation:** In `web` client mode (or `cookie_only` policy), raw `access_token` and `refresh_token` are strictly omitted from JSON responses across all authentication endpoints (`login`, `mfa/verify`, `refresh`, `oauth/callback`, `passkeys/login/finish`) and delivered exclusively via RFC 6265bis `__Host-` `HttpOnly; Secure; SameSite=Strict` cookies (`SameSite=Lax` for OAuth redirects). Requests mixing Cookie and JSON body / `Authorization: Bearer` tokens are rejected (`422` / `403`). Accounts with MFA enabled never receive tokens from a first factor alone, whether that factor is a password or a federated (OAuth) login: the endpoint answers with a single-use `mfa_ticket` (which remembers the first factor, so the resulting session carries `amr` `["pwd"|"oauth", "mfa"]`) and tokens are issued only by `POST /auth/mfa/verify`.
+* **Typed Access Control Extractors:** Protected endpoints enforce access via `AuthUser` (`AccountStatus::Active`), `AdminUser` (`Admin` or `Superadmin`), and `StepUpUser` (fresh `auth_time <= 900s` and MFA/Passkey `amr` claims).
+* **Zero-Downtime JWKS Rotation:** `Ed25519JwtService` publishes the active signing key alongside retired verifying keys configured via `KORGAN__CRYPTO__PREVIOUS_ED25519_PUBLIC_KEYS` (`ZeroizeOnDrop`), enforcing `alg == "EdDSA"`, `typ == "at+jwt"`, exact `iss`/`aud` matching, and strict `kid` resolution.
 * **Session `amr` Persistence:** Authentication Methods References (`amr`, RFC 8176) are stored in PostgreSQL (`sessions.amr`, `migrations/0010_session_amr.sql`) and atomically propagated by `rotate_atomic`, preventing both passkey/MFA downgrade and unauthorized privilege escalation on refresh.
-* **Multi-Origin WebAuthn & Apple Sign-In:** `KORGAN__WEBAUTHN__ALLOWED_ORIGINS` supports multiple Relying Party origins validated against `rp_id` at startup. Apple Sign-In uses ES256-signed dynamic `client_secret` JWTs, `form_post` callbacks, and Apple JWKS RS256 `id_token` verification.
-* **Fail-Closed Bootstrap & Proxy Hygiene:** Unimplemented or misconfigured adapters (`MAIL_PROVIDER=ses`, missing Resend/OAuth credentials) fail closed with `BootstrapError` at startup. Client IP extraction ignores proxy headers unless `KORGAN__SERVER__TRUSTED_PROXY_HEADER` (and optional `KORGAN__SERVER__TRUSTED_PROXY_CIDRS`) is explicitly configured.
+* **Immutable Append-Only Audit Ledger:** The `audit_logs` table maintains a cryptographic hash chain (`prev_hash` -> `entry_hash` with `KORGAN_AUDIT_V1\0` domain separation). Database triggers block `UPDATE`, `DELETE`, and `TRUNCATE`, while `pg_advisory_xact_lock` serializes batched outbox insertions to guarantee strictly monotonic microsecond timestamps and prevent chain forking.
+* **Concurrency & State Safety:**
+  * **Granular Updates:** Isolated user mutations update only targeted columns rather than overwriting entire user records, preventing races against concurrent admin state changes (e.g., `AccountStatus::Suspended`).
+  * **Passkey Optimistic Locking:** Hardware security key `sign_count` updates require the new counter to be strictly greater than the stored counter (exempting cloud passkeys with `0 -> 0`), rejecting replays or clone collisions when `rows_affected == 0`.
+  * **Constant-Time Anti-Enumeration & DoS Guards:** Registration, login, and password reset follow uniform computational paths (including dummy Argon2id verification on missing accounts). `RawPassword::new` enforces an $O(1)$ pre-normalization byte-length guard (`MAX_PASSWORD_LENGTH * 4`) before Unicode NFC normalization.
+* **OAuth2 & WebAuthn Hardening:** OAuth state parameters are unconditionally burned (`consume_token`) on callback execution regardless of outcome. Google and GitHub adapters enforce verified email checks; linking an `Unverified` account via OAuth clears any pre-existing password hash, resets lock counters, and revokes active sessions to defeat pre-account takeover. `KORGAN__WEBAUTHN__ALLOWED_ORIGINS` supports multiple Relying Party origins validated against `rp_id` at startup. Apple Sign-In uses ES256-signed dynamic `client_secret` JWTs, `form_post` callbacks, and Apple JWKS RS256 `id_token` verification.
+* **Fail-Closed Bootstrap, Cache & Proxy Hygiene:** Unimplemented or misconfigured adapters (`MAIL_PROVIDER=ses`, missing Resend/OAuth credentials) fail closed with `BootstrapError` at startup. Redis outages fail closed (`503 Service Unavailable`) for rate limiting and token blacklist checks. Client IP extraction ignores proxy headers unless `KORGAN__SERVER__TRUSTED_PROXY_HEADER` (and optional `KORGAN__SERVER__TRUSTED_PROXY_CIDRS`) is explicitly configured, parsing the rightmost trusted `X-Forwarded-For` entry. Outbound OAuth/HIBP HTTP clients enforce strict TLS, timeouts, and allowlisted redirect URLs.
 * **KVKK/GDPR Account Lifecycle:** `DELETE /api/v1/users/me` (Step-Up protected) schedules soft-deletion (`deletion_scheduled_at`), `POST /api/v1/users/me/deletion/cancel` restores during the grace period, `GET /api/v1/users/me/export` exports personal data in JSON, and `RetentionGcWorker` revokes active sessions and permanently anonymizes expired accounts.
+
+---
+
+## 5. Error Response Contract (RFC 9457)
+
+All non-2xx HTTP responses return `Content-Type: application/problem+json` conforming to RFC 9457 Problem Details, with internal database or library errors sanitized and correlated via `instance` (`RequestId`):
+
+```json
+{
+  "type": "https://errors.korgan.dev/auth/token-reuse-detected",
+  "title": "Refresh Token Reuse Detected",
+  "status": 401,
+  "detail": "The provided refresh token has already been rotated. For your security, the entire session family has been revoked.",
+  "instance": "urn:uuid:0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f",
+  "code": "AUTH_TOKEN_REUSE_DETECTED",
+  "timestamp": "2026-10-20T11:20:00Z",
+  "errors": [
+    {
+      "field": "refresh_token",
+      "reason": "Token was already consumed at 2026-10-20T11:18:12Z"
+    }
+  ]
+}
+```

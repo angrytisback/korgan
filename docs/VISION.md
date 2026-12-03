@@ -1,4 +1,4 @@
-# 01. VISION, MISSION & INDUSTRY STANDARDS
+# Vision, Mission & Industry Standards
 
 ## 1. Project Identity & Vision
 
