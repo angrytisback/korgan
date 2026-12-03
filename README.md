@@ -332,7 +332,8 @@ All CI/CD checks pass locally with zero warnings and zero errors under strict de
 ## 9. Documentation
 
 - [Architecture & Cryptographic Data Flow](ARCHITECTURE.md)
-- [Vision & Industry Standards](docs/01_VISION_AND_STANDARDS.md)
+- [Vision & Industry Standards](docs/VISION.md)
+- [Coding Standards & Anti-Patterns](docs/CODING_STANDARDS.md)
 - [Integration Guide](docs/INTEGRATION_GUIDE.md)
 - [Infrastructure & Deployment](docs/INFRASTRUCTURE.md)
 - [Load Testing](docs/LOAD_TESTING.md)

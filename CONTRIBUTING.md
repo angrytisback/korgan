@@ -34,20 +34,28 @@ To maintain our strict security guarantees, extreme performance, and architectur
 
 ## 2. Hard Engineering Rules & Anti-Patterns
 
-- **Zero `.unwrap()` or `.expect()` in Production Code**:
+- **Zero `.unwrap()`, `.expect()`, or Indexing Panics in Production Code**:
   - The compiler enforces `#![deny(clippy::unwrap_used)]` and `#![deny(clippy::expect_used)]`.
-  - Never call `.unwrap()` or `.expect()` in `src/`. Always propagate typed errors using `?` or map them cleanly to `DomainError`, `AppError`, or `PortError`.
-- **Zero `unsafe` Blocks**:
-  - The codebase enforces `#![forbid(unsafe_code)]`.
+  - Never call `.unwrap()`, `.expect()`, `todo!()`, `unimplemented!()`, or direct slice indexing (e.g. `vec[0]`) in `src/`. Always use safe accessors (`.first()`, `.get()`) and propagate typed errors using `?` mapped to `DomainError`, `AppError`, or `PortError`.
+- **Zero Placeholder or Stubbed Security Code**:
+  - Never commit `todo!()`, `unimplemented!()`, `// TODO`, or stubbed security checks in production paths. Every merged function must be complete and properly error-handled.
+- **Strict `unsafe` Policy**:
+  - The codebase enforces `#![forbid(unsafe_code)]` across application and domain code; OS-level process hardening syscalls are isolated in `src/security.rs` with explicit `// SAFETY:` rationales.
 - **Memory Zeroization & Secret Hygiene**:
   - Plaintext passwords, raw TOTP secrets, and private keys must derive `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`.
-  - Sensitive strings must be wrapped in `secrecy::SecretString` to guarantee redaction in logs and debug traces.
-- **Constant-Time Comparison**:
+  - Sensitive strings must be wrapped in `secrecy::SecretString` to guarantee redaction in logs and debug traces. Never commit `.env` files, PEM keys, or hardcoded secrets.
+- **Constant-Time Comparison & Granular State Updates**:
   - Cryptographic token, password hash, and TOTP comparisons in memory must use `subtle::ConstantTimeEq` to prevent timing attacks.
+  - Mutate isolated user attributes with targeted repository updates rather than overwriting full entity records.
+- **Typed Auth Extractors**:
+  - Protected HTTP routes must use `AuthUser`, `AdminUser`, or `StepUpUser` extractors rather than manual token parsing.
 - **UUIDv7 Everywhere**:
   - All database primary keys, session IDs, and request correlation IDs must use time-ordered `UUIDv7` (RFC 9562).
 - **RFC 9457 Error Standard**:
   - Every non-2xx HTTP response must return `application/problem+json` matching the RFC 9457 specification.
+- **Repository Hygiene**:
+  - Do not leave scratch files, audit drafts, or `.bundle` archives in the tracked working tree.
+  - See [Coding Standards & Anti-Patterns](docs/CODING_STANDARDS.md) for the full list of engineering rules.
 
 ---
 
@@ -56,14 +64,14 @@ To maintain our strict security guarantees, extreme performance, and architectur
 We enforce compile-time SQL verification via SQLx macros (`sqlx::query!`, `sqlx::query_as!`). All CI jobs and Docker builds run with `SQLX_OFFLINE=true` without requiring a live database.
 
 When modifying or adding database queries:
-1. Create a new numbered migration file in `migrations/` (e.g., `migrations/0008_feature.sql`).
+1. Never modify existing applied SQL migration files. Introduce schema changes via a new sequentially numbered migration file in `migrations/` (e.g., `migrations/0011_feature.sql`).
 2. Run migrations against a local PostgreSQL 17 test instance:
    ```bash
    sqlx migrate run --database-url "postgres://postgres:postgres@localhost:5432/iam_dev"
    ```
 3. Update the offline query metadata cache:
    ```bash
-   cargo sqlx prepare --database-url "postgres://postgres:postgres@localhost:5432/iam_dev"
+   cargo sqlx prepare --database-url "postgres://postgres:postgres@localhost:5432/iam_dev" -- --all-targets --all-features
    ```
 4. Commit the generated JSON files in `.sqlx/` alongside your code changes.
 
@@ -75,10 +83,10 @@ Before submitting a Pull Request, run the full verification gate locally. `make 
 
 ```bash
 # 1. Check code formatting
-cargo fmt --check
+cargo fmt --all -- --check
 
 # 2. Run static analysis with strict warnings denied
-SQLX_OFFLINE=true cargo clippy --all-targets -- -D warnings
+SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings
 
 # 3. Run all unit, integration, and E2E tests
 SQLX_OFFLINE=true cargo test
