@@ -69,12 +69,12 @@ fn order_group_by_chain(group: Vec<AuditLog>, prev: Option<&str>) -> Vec<AuditLo
     }
 
     let mut ordered = Vec::with_capacity(remaining.len());
-    let mut cursor = prev.map(str::to_owned);
-    while let Some(index) = by_prev.remove(&cursor) {
+    let mut link = prev.map(str::to_owned);
+    while let Some(index) = by_prev.remove(&link) {
         let Some(entry) = remaining.get_mut(index).and_then(Option::take) else {
             break;
         };
-        cursor.clone_from(&entry.entry_hash);
+        link.clone_from(&entry.entry_hash);
         ordered.push(entry);
     }
     ordered.extend(remaining.into_iter().flatten());
