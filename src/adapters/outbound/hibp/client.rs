@@ -10,8 +10,7 @@ use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::adapters::outbound::http_client::{
-    MAX_OUTBOUND_RESPONSE_BYTES, create_hardened_client_builder, is_https_url,
-    read_response_body_limited,
+    create_hardened_client_builder, is_https_url, read_response_body_limited,
 };
 use crate::domain::value_objects::RawPassword;
 use crate::ports::errors::PortError;
@@ -19,6 +18,9 @@ use crate::ports::services::HibpClient;
 
 const USER_AGENT_VALUE: &str = "korgan-security-checker/0.1";
 const DEFAULT_HIBP_TIMEOUT: Duration = Duration::from_secs(3);
+/// Upper bound for a range response. Padded responses (`Add-Padding`) measure ~80 KiB in
+/// practice, above the generic outbound limit, so HIBP gets its own bounded ceiling.
+const MAX_RANGE_RESPONSE_BYTES: usize = 256 * 1024;
 
 /// Production HIBP client communicating with the k-Anonymity range API.
 #[derive(Debug, Clone)]
@@ -131,7 +133,7 @@ impl ReqwestHibpClient {
         }
 
         let body_bytes =
-            read_response_body_limited("hibp", response, MAX_OUTBOUND_RESPONSE_BYTES).await?;
+            read_response_body_limited("hibp", response, MAX_RANGE_RESPONSE_BYTES).await?;
 
         let body = std::str::from_utf8(&body_bytes).map_err(|e| {
             PortError::external_service(
@@ -237,26 +239,40 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn client_requests_the_range_path_on_the_wire() -> TestResult {
+    /// Serves exactly one HTTP response with `body` and returns the endpoint plus a handle
+    /// resolving to the raw request that was received.
+    async fn serve_once(
+        body: String,
+    ) -> Result<
+        (
+            String,
+            tokio::task::JoinHandle<Result<String, std::io::Error>>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let endpoint = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await?;
             let mut buf = vec![0u8; 2048];
             let read = socket.read(&mut buf).await?;
-            let body = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n";
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             socket.write_all(response.as_bytes()).await?;
             buf.truncate(read);
-            Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf).into_owned())
+            Ok(String::from_utf8_lossy(&buf).into_owned())
         });
+        Ok((endpoint, handle))
+    }
 
+    #[tokio::test]
+    async fn client_requests_the_range_path_on_the_wire() -> TestResult {
+        let (endpoint, server) =
+            serve_once("1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n".to_owned()).await?;
         let client = ReqwestHibpClient::with_options(endpoint, Duration::from_secs(5), false)?;
         let breached = client
             .is_password_breached(&RawPassword::new("password")?)
@@ -268,6 +284,23 @@ mod tests {
             request.starts_with("GET /range/5BAA6 HTTP/1.1"),
             "unexpected request line: {request}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn realistic_padded_responses_above_the_generic_limit_are_accepted() -> TestResult {
+        // ~100 KiB of zero-count padding rows plus the real match at the end.
+        let mut body = "0123456789ABCDEF0123456789ABCDEF012:0\r\n".repeat(2_600);
+        body.push_str("1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n");
+        assert!(body.len() > 64 * 1024);
+        let (endpoint, server) = serve_once(body).await?;
+        let client = ReqwestHibpClient::with_options(endpoint, Duration::from_secs(5), false)?;
+        let breached = client
+            .is_password_breached(&RawPassword::new("password")?)
+            .await?;
+        server.await??;
+
+        assert!(breached);
         Ok(())
     }
 
