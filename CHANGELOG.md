@@ -14,13 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   silently under `hibp.fail_open`), and padded range responses exceeded the generic 64 KiB outbound
   limit. `hibp.api_url` stays the API base URL; a trailing `/range` is tolerated. The HIBP client now
   has its own 256 KiB response ceiling.
-
 - Fixed false "chain broken" results from `korgan audit verify` under load. Entries chained within
   the same microsecond (batch drains) were stored with identical `created_at`, so the chronological
   order used for verification no longer followed the hash chain. Chain timestamps are now truncated to
   the stored microsecond precision and strictly increasing, the chain tail is located by following
   links, and the verifier checks entries that share a timestamp in chain order, so existing data is
-  verified correctly. Tampering inside such a group is still detected. No schema or hash change.
+  verified correctly. Tampering inside such a group is still detected. No schema or hash change
+  (see ADR 0011).
 - Every outbound HTTP client now sends a `User-Agent` (Resend and GitHub reject requests without one).
 
 ### Changed
@@ -31,7 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - ADR 0010: keep a single crate and enforce layering with `scripts/check_boundaries.py`.
-- Real-PostgreSQL tests for username, listing, lockout, backup-code and account-deletion queries.
+- ADR 0011: audit chain ordering, microsecond timestamps and link-ordered tie groups.
+- Real-PostgreSQL tests for username, listing, lockout, backup-code, account-deletion and
+  legacy audit-chain tie queries.
+- Wire-level tests for the HIBP, Resend, GitHub and Google clients and end-to-end RS256 `id_token`
+  verification tests for Apple Sign-In (signed test vectors, allowlisted in `.gitleaks.toml`).
+
+### Upgrade notes
+- With the default configuration, registration, password reset and password change now actually check passwords
+  against the HIBP range API: breached passwords are rejected with a validation error, and each
+  check makes an outbound HTTPS call (`hibp.timeout_secs`, `hibp.fail_open` still apply). Set
+  `hibp.enabled = false` only if outbound access to `api.pwnedpasswords.com` is not possible.
+- No database migration is required. Existing audit logs are not rewritten; `korgan audit verify`
+  now verifies logs that contain same-timestamp entries correctly.
+
+**Full changelog:** https://github.com/angrytisback/korgan/compare/v0.26.2...v0.26.3
 
 ## [0.26.2] - 2026-11-29
 
