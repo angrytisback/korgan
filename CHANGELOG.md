@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every outbound HTTP client now sends a `User-Agent` (Resend and GitHub reject requests without one).
 
 ### Changed
+- Bumped `sha2` to 0.11.3 and `pin-project-lite` to 0.2.19 (the previously locked versions were yanked).
 - Split `src/config.rs` into `config/mod.rs` (types and loading) and `config/validate.rs`
   (validation rules). The public `korgan::config` API is unchanged.
 - A failed release of the password-reset in-flight marker is now logged instead of discarded.
