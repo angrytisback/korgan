@@ -1,7 +1,7 @@
 //! PostgreSQL implementation of [`AuditLogRepository`] and durable [`AuditOutbox`].
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use ipnetwork::IpNetwork;
 use sqlx::{PgPool, QueryBuilder};
 
@@ -14,6 +14,37 @@ use crate::ports::repositories::{AuditLogRepository, AuditOutbox};
 
 /// Advisory transaction lock identifier for serializing audit log chain mutations.
 const AUDIT_LOCK_ID: i64 = 75_798_247;
+
+/// The tail of the hash chain: among the entries sharing the newest `created_at`, the one no
+/// other entry of that group links to. Entries written before timestamps were made strictly
+/// increasing at microsecond precision can tie, and `id` order then says nothing about
+/// chain order; following the links is exact and uses `idx_audit_logs_created_at_id`.
+const LATEST_CHAIN_ENTRY_SQL: &str = r#"
+    SELECT a.created_at, a.entry_hash
+    FROM audit_logs a
+    WHERE a.entry_hash IS NOT NULL
+      AND a.created_at = (SELECT max(created_at) FROM audit_logs WHERE entry_hash IS NOT NULL)
+      AND NOT EXISTS (
+          SELECT 1 FROM audit_logs b
+          WHERE b.created_at = a.created_at AND b.prev_hash = a.entry_hash
+      )
+    ORDER BY a.id DESC
+    LIMIT 1
+"#;
+
+/// Timestamp for the next chained entry: strictly after `previous`, at the microsecond
+/// precision PostgreSQL stores.
+///
+/// `Utc::now()` carries nanoseconds. Comparing at that precision let two entries chained
+/// within one microsecond (batch drains) both be stored with the same `created_at`, and the
+/// chronological `ORDER BY created_at, id` then no longer followed the chain.
+fn next_chain_timestamp(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+    let now = now.trunc_subsecs(6);
+    match previous {
+        Some(prev) if now <= prev => prev + Duration::microseconds(1),
+        _ => now,
+    }
+}
 
 /// PostgreSQL audit log repository backed by `sqlx::PgPool`.
 #[derive(Debug, Clone)]
@@ -112,29 +143,21 @@ impl AuditLogRepository for PostgresAuditLogRepository {
             .await
             .map_err(|e| Self::map_sqlx_error(e, "acquire advisory xact lock"))?;
 
-        let latest_row: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(
-            r#"
-            SELECT created_at, entry_hash
-            FROM audit_logs
-            WHERE entry_hash IS NOT NULL
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
-            "#,
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+        let latest_row: Option<(DateTime<Utc>, Option<String>)> =
+            sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
 
         let prev_hash = latest_row.as_ref().and_then(|(_, hash)| hash.clone());
 
         // Strictly monotonic timestamping: ensure created_at is strictly greater than the previous entry
-        let now = Utc::now();
-        let monotonic_created_at = match &latest_row {
-            Some((prev_created_at, _)) if now <= *prev_created_at => {
-                *prev_created_at + Duration::microseconds(1)
-            }
-            _ => now,
-        };
+        let monotonic_created_at = next_chain_timestamp(
+            latest_row
+                .as_ref()
+                .map(|(prev_created_at, _)| *prev_created_at),
+            Utc::now(),
+        );
 
         entry.chain_with_timestamp(prev_hash.as_deref(), monotonic_created_at);
 
@@ -260,20 +283,12 @@ impl AuditLogRepository for PostgresAuditLogRepository {
     }
 
     async fn find_latest_entry_hash(&self) -> Result<Option<String>, PortError> {
-        let row: Option<(Option<String>,)> = sqlx::query_as(
-            r#"
-            SELECT entry_hash
-            FROM audit_logs
-            WHERE entry_hash IS NOT NULL
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
-            "#,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+        let row: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
 
-        Ok(row.and_then(|(hash,)| hash))
+        Ok(row.and_then(|(_, hash)| hash))
     }
 
     async fn list_all_chronological(&self) -> Result<Vec<AuditLog>, PortError> {
@@ -403,18 +418,11 @@ impl AuditOutbox for PostgresAuditLogRepository {
             return Ok(0);
         }
 
-        let latest_row: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(
-            r#"
-            SELECT created_at, entry_hash
-            FROM audit_logs
-            WHERE entry_hash IS NOT NULL
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
-            "#,
-        )
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+        let latest_row: Option<(DateTime<Utc>, Option<String>)> =
+            sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
 
         let (mut prev_created_at, mut prev_hash) = match latest_row {
             Some((created_at, hash)) => (Some(created_at), hash),
@@ -436,11 +444,7 @@ impl AuditOutbox for PostgresAuditLogRepository {
             };
 
             // Strictly monotonic timestamps, exactly like `append_and_chain`.
-            let now = Utc::now();
-            let created_at = match prev_created_at {
-                Some(prev) if now <= prev => prev + Duration::microseconds(1),
-                _ => now,
-            };
+            let created_at = next_chain_timestamp(prev_created_at, Utc::now());
             entry.chain_with_timestamp(prev_hash.as_deref(), created_at);
 
             prev_created_at = Some(entry.created_at);
@@ -508,5 +512,65 @@ impl AuditOutbox for PostgresAuditLogRepository {
                 .await
                 .map_err(|e| Self::map_sqlx_error(e, "count audit outbox"))?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn at(micros: i64, nanos: u32) -> DateTime<Utc> {
+        Utc.timestamp_opt(1_800_000_000, 0)
+            .single()
+            .map_or_else(Utc::now, |t| {
+                t + Duration::microseconds(micros) + Duration::nanoseconds(i64::from(nanos))
+            })
+    }
+
+    #[test]
+    fn timestamps_are_truncated_to_the_stored_microsecond_precision() {
+        let ts = next_chain_timestamp(None, at(10, 999));
+        assert_eq!(ts, at(10, 0));
+    }
+
+    #[test]
+    fn sub_microsecond_progress_still_yields_a_strictly_later_stored_value() {
+        // 100 ns after `prev` falls into the same stored microsecond: it must be bumped.
+        let prev = at(10, 0);
+        let next = next_chain_timestamp(Some(prev), at(10, 100));
+        assert_eq!(next, prev + Duration::microseconds(1));
+        assert!(next > prev);
+    }
+
+    #[test]
+    fn a_clock_that_went_backwards_never_reorders_the_chain() {
+        let prev = at(50, 0);
+        assert_eq!(
+            next_chain_timestamp(Some(prev), at(10, 0)),
+            prev + Duration::microseconds(1)
+        );
+    }
+
+    #[test]
+    fn a_later_clock_reading_is_used_as_is() {
+        assert_eq!(
+            next_chain_timestamp(Some(at(10, 0)), at(20, 500)),
+            at(20, 0)
+        );
+    }
+
+    #[test]
+    fn a_long_burst_stays_strictly_increasing_at_microsecond_precision() {
+        let mut prev: Option<DateTime<Utc>> = None;
+        for i in 0..5_000_u32 {
+            // Clock readings advancing by 37 ns: ~27 entries share each microsecond.
+            let ts = next_chain_timestamp(prev, at(0, i * 37));
+            if let Some(p) = prev {
+                assert!(ts > p, "entry {i} not strictly after its predecessor");
+            }
+            prev = Some(ts);
+        }
     }
 }
