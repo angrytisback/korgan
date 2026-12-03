@@ -2212,7 +2212,7 @@ dependencies = [
 
 [[package]]
 name = "korgan"
-version = "0.26.2"
+version = "0.26.3"
 dependencies = [
  "aes-gcm",
  "argon2",

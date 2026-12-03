@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.3] - 2026-12-03
+
 ### Security
 - Fixed breached-password screening (HIBP) never taking effect with the default configuration:
   the client requested `<api_url>/<prefix>` instead of `<api_url>/range/<prefix>` (HTTP 400, skipped
