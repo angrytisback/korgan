@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `auth.max_failed_login_attempts` is now validated against the persisted `smallint` counter
+  (maximum 32767). Larger values were previously clamped silently.
+- `Ed25519JwtService::new` now returns `Result` (the cached JWT header is built fallibly instead of
+  falling back to an empty string); `from_pkcs8_pem` and `generate` are unchanged.
+
+### Fixed
+- Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
+  previous password-reset token, are now logged instead of being discarded silently.
+
 ## [0.26.3] - 2026-12-03
 
 ### Security

@@ -13,3 +13,4 @@
 | [0009](0009-unit-of-work-and-atomic-audit.md) | Unit of work and atomic audit | Accepted |
 | [0010](0010-keep-single-crate-for-now.md) | Keep a single crate; enforce boundaries with the linter | Accepted |
 | [0011](0011-audit-chain-ordering-and-timestamp-precision.md) | Audit chain ordering: microsecond timestamps and link-ordered tie groups | Accepted |
+| [0012](0012-single-round-trip-auth-context.md) | Resolve the authenticated principal in one database round trip | Proposed |
