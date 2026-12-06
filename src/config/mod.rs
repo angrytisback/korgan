@@ -1338,6 +1338,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_login_threshold_must_fit_the_persisted_counter() -> TestResult {
+        let mut at_limit = base_env();
+        at_limit.insert(
+            "KORGAN__AUTH__MAX_FAILED_LOGIN_ATTEMPTS".to_owned(),
+            "32767".to_owned(),
+        );
+        Settings::load_from_env(at_limit)?;
+
+        let mut over = base_env();
+        over.insert(
+            "KORGAN__AUTH__MAX_FAILED_LOGIN_ATTEMPTS".to_owned(),
+            "32768".to_owned(),
+        );
+        let problems = problems_of(Settings::load_from_env(over));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("max_failed_login_attempts"))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn production_requires_a_ws_gateway_secret() {
         let mut env = production_env();
         env.remove("KORGAN__AUTH__WS_GATEWAY_SECRET");

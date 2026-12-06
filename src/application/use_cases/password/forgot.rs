@@ -96,17 +96,20 @@ impl ForgotPasswordUseCase {
         // A new request supersedes the previous one: atomically claim the user's
         // outstanding pointer and burn it, so only the most recent e-mail link is
         // ever redeemable. The decoy path performs the same sequence for constant work.
-        let previous = self
-            .token_store
-            .get_and_delete(&pointer_key)
-            .await
-            .ok()
-            .flatten();
+        let previous = match self.token_store.get_and_delete(&pointer_key).await {
+            Ok(previous) => previous,
+            Err(error) => {
+                tracing::warn!(%error, "forgot-password: failed to claim the previous reset pointer");
+                None
+            }
+        };
         let stale_key = match (&eligible_user, previous) {
             (Some(_), Some(old_hash)) => format!("reset_password:{old_hash}"),
             _ => format!("reset_password_decoy:{token_hash}"),
         };
-        let _ = self.token_store.delete_token(&stale_key).await;
+        if let Err(error) = self.token_store.delete_token(&stale_key).await {
+            tracing::warn!(%error, "forgot-password: failed to burn the superseded reset token");
+        }
 
         let stored = match self
             .token_store

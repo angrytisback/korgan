@@ -194,10 +194,15 @@ impl EnableTotpUseCase {
         // Mark this 6-digit enrollment code as used so it cannot be replayed on
         // login or disable within the same 30s/120s window.
         let replay_key = format!("totp_used:{user_id}:{}", cmd.code);
-        let _ = self
+        // Enrolment has already committed, so a cache failure must not fail the request, but
+        // it silently disables replay protection for this code: make it visible.
+        if let Err(error) = self
             .token_store
             .set_if_not_exists(&replay_key, "1", std::time::Duration::from_secs(120))
-            .await;
+            .await
+        {
+            tracing::warn!(%error, "mfa enable: failed to record the enrolment code in the replay guard");
+        }
 
         if !revoked_ids.is_empty() {
             blacklist_sessions_best_effort(
