@@ -22,3 +22,9 @@ Do not split into a workspace now. Keep the module layout (`domain` → `ports` 
 - a second binary or an external consumer needs `domain`/`ports`,
 - incremental `cargo check` exceeds ~30 s on a warm cache, or
 - the boundary linter misses a real violation.
+
+## Re-measurement (2026-12-06, 0.26.3 + round-3 changes)
+- Clean `cargo build --timings` (dev, `--lib --bins`, empty target dir): **47.8 s** wall; the `korgan` crate itself is 14.1 s of the 396 s total CPU time, the rest is dependencies (`aws-lc-sys` 21.6 s, `tokio` 7.9 s, `sqlx-postgres` 7.8 s). A workspace split would not shorten the dependency portion.
+- Incremental `cargo check` after touching `src/lib.rs`: **1.9 s**; `--all-targets`: **2.0 s** (warm).
+- None of the revisit triggers fired (the 30 s threshold is far off; `check_boundaries.py` reports 0 violations). Decision unchanged; no code moved.
+
