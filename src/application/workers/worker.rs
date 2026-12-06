@@ -13,7 +13,7 @@ use crate::ports::errors::PortError;
 use crate::application::use_cases::token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
 use crate::application::workers::events::AppEvent;
 use crate::application::workers::templates::{MailTemplateEngine, MailTemplateKind};
-use crate::domain::value_objects::EmailAddress;
+use crate::domain::value_objects::{EmailAddress, SessionId, UserId};
 use crate::ports::cache::TokenStore;
 use crate::ports::repositories::{
     AuditLogRepository, AuditOutbox, SessionRepository, UserRepository,
@@ -466,23 +466,32 @@ impl RetentionGcWorker {
     }
 
     /// Purges expired sessions, stale unverified accounts, and due pending-deletion accounts once.
+    ///
+    /// The three stages are independent: a failure in one is logged and never stops the next.
     pub async fn purge_once(&self) {
-        // 1. Purge expired sessions
+        self.purge_expired_sessions().await;
+        self.purge_unverified_users().await;
+        self.purge_due_deletions().await;
+    }
+
+    /// Stage 1: deletes sessions past their expiry (bounded by `batch_size`).
+    async fn purge_expired_sessions(&self) {
         match self.session_repo.purge_expired(self.batch_size).await {
-            Ok(count) => {
-                if count > 0 {
-                    info!(
-                        purged_sessions = count,
-                        "retention GC purged expired sessions"
-                    );
-                }
+            Ok(count) if count > 0 => {
+                info!(
+                    purged_sessions = count,
+                    "retention GC purged expired sessions"
+                );
             }
+            Ok(_) => {}
             Err(e) => {
                 error!(error = %e, "retention GC failed to purge expired sessions");
             }
         }
+    }
 
-        // 2. Purge stale unverified user accounts
+    /// Stage 2: deletes accounts that never verified their e-mail within the retention window.
+    async fn purge_unverified_users(&self) {
         let now = Utc::now();
         let cutoff_chrono = chrono::Duration::from_std(self.unverified_retention)
             .unwrap_or_else(|_| chrono::Duration::days(7));
@@ -493,100 +502,105 @@ impl RetentionGcWorker {
             .purge_expired_unverified(cutoff, self.batch_size)
             .await
         {
-            Ok(count) => {
-                if count > 0 {
-                    info!(
-                        purged_unverified_users = count,
-                        "retention GC purged unverified users"
-                    );
-                }
+            Ok(count) if count > 0 => {
+                info!(
+                    purged_unverified_users = count,
+                    "retention GC purged unverified users"
+                );
             }
+            Ok(_) => {}
             Err(e) => {
                 error!(error = %e, "retention GC failed to purge expired unverified users");
             }
         }
+    }
 
-        // 3. Permanently anonymize/purge accounts whose deletion grace period has elapsed
-        match self
+    /// Stage 3: permanently anonymizes accounts whose deletion grace period has elapsed.
+    async fn purge_due_deletions(&self) {
+        let now = Utc::now();
+        let due_users = match self
             .user_repo
             .find_due_for_deletion(now, self.batch_size)
             .await
         {
-            Ok(due_users) => {
-                let mut purged_count: u64 = 0;
-                for user_id in due_users {
-                    // Atomically verify eligibility (`status = 'pending_deletion' AND deletion_scheduled_at <= now`),
-                    // anonymize PII, and delete `sessions` FIRST so a concurrent `cancel_deletion`
-                    // can never lose its active sessions (eliminates TOCTOU race).
-                    let mut session_ids_to_blacklist =
-                        match self.user_repo.anonymize_and_purge_user(&user_id, now).await {
-                            Ok(Some(purged_sessions)) => {
-                                purged_count = purged_count.saturating_add(1);
-                                purged_sessions
-                            }
-                            Ok(None) => {
-                                // User cancelled deletion or was already processed concurrently.
-                                continue;
-                            }
-                            Err(e) => {
-                                error!(
-                                    error = %e,
-                                    user_id = %user_id,
-                                    "retention GC failed to anonymize/purge due user"
-                                );
-                                continue;
-                            }
-                        };
+            Ok(due_users) => due_users,
+            Err(e) => {
+                error!(error = %e, "retention GC failed to query accounts due for deletion");
+                return;
+            }
+        };
 
-                    // Also revoke in `session_repo` for adapters whose `anonymize_and_purge_user`
-                    // does not cascade-delete `sessions` directly (e.g. in-memory test adapters).
-                    match self
-                        .session_repo
-                        .revoke_all_user_sessions(&user_id, None, "account_deleted")
-                        .await
-                    {
-                        Ok(extra_revoked) => {
-                            for sid in extra_revoked {
-                                if !session_ids_to_blacklist.contains(&sid) {
-                                    session_ids_to_blacklist.push(sid);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            error!(
-                                error = %e,
-                                user_id = %user_id,
-                                "retention GC failed to revoke residual sessions for purged user"
-                            );
-                        }
-                    }
-
-                    if !session_ids_to_blacklist.is_empty()
-                        && let Some(ref token_store) = self.token_store
-                        && let Err(e) = blacklist_sessions(
-                            token_store.clone(),
-                            &session_ids_to_blacklist,
-                            SESSION_BLACKLIST_TTL,
-                        )
-                        .await
-                    {
-                        error!(
-                            error = %e,
-                            user_id = %user_id,
-                            "retention GC failed to blacklist purged user sessions"
-                        );
-                    }
+        let mut purged_count: u64 = 0;
+        for user_id in due_users {
+            // Atomically verify eligibility (`status = 'pending_deletion' AND deletion_scheduled_at <= now`),
+            // anonymize PII, and delete `sessions` FIRST so a concurrent `cancel_deletion`
+            // can never lose its active sessions (eliminates TOCTOU race).
+            let purged_sessions = match self.user_repo.anonymize_and_purge_user(&user_id, now).await
+            {
+                Ok(Some(purged_sessions)) => {
+                    purged_count = purged_count.saturating_add(1);
+                    purged_sessions
                 }
-                if purged_count > 0 {
-                    info!(
-                        purged_deleted_users = purged_count,
-                        "retention GC permanently anonymized grace-period-elapsed accounts"
+                Ok(None) => {
+                    // User cancelled deletion or was already processed concurrently.
+                    continue;
+                }
+                Err(e) => {
+                    error!(
+                        error = %e,
+                        user_id = %user_id,
+                        "retention GC failed to anonymize/purge due user"
                     );
+                    continue;
+                }
+            };
+            self.revoke_residual_sessions(&user_id, purged_sessions)
+                .await;
+        }
+        if purged_count > 0 {
+            info!(
+                purged_deleted_users = purged_count,
+                "retention GC permanently anonymized grace-period-elapsed accounts"
+            );
+        }
+    }
+
+    /// Revokes any session `anonymize_and_purge_user` did not already delete (for adapters that
+    /// do not cascade, e.g. in-memory test adapters) and blacklists every session of the purged
+    /// user across replicas. Failures are logged: the database rows are already gone, and the
+    /// authentication path checks the database, so the blacklist is a second layer.
+    async fn revoke_residual_sessions(&self, user_id: &UserId, mut session_ids: Vec<SessionId>) {
+        match self
+            .session_repo
+            .revoke_all_user_sessions(user_id, None, "account_deleted")
+            .await
+        {
+            Ok(extra_revoked) => {
+                for sid in extra_revoked {
+                    if !session_ids.contains(&sid) {
+                        session_ids.push(sid);
+                    }
                 }
             }
             Err(e) => {
-                error!(error = %e, "retention GC failed to query accounts due for deletion");
+                error!(
+                    error = %e,
+                    user_id = %user_id,
+                    "retention GC failed to revoke residual sessions for purged user"
+                );
             }
+        }
+
+        if !session_ids.is_empty()
+            && let Some(ref token_store) = self.token_store
+            && let Err(e) =
+                blacklist_sessions(token_store.clone(), &session_ids, SESSION_BLACKLIST_TTL).await
+        {
+            error!(
+                error = %e,
+                user_id = %user_id,
+                "retention GC failed to blacklist purged user sessions"
+            );
         }
     }
 }
