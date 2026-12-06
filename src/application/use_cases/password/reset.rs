@@ -15,6 +15,7 @@ use crate::domain::entities::{AuditEventStatus, AuditLog};
 use crate::domain::errors::FieldViolation;
 use crate::domain::value_objects::{RawPassword, UserId};
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{HibpClient, PasswordHasher};
 
@@ -77,7 +78,7 @@ impl ResetPasswordUseCase {
         let raw_password = RawPassword::new(&cmd.new_password)?;
 
         let token_hash = hash_token(&cmd.token);
-        let key = format!("reset_password:{token_hash}");
+        let key = cache_keys::password_reset(&token_hash);
 
         // Cheap, non-consuming existence check first: an unauthenticated caller with a bogus
         // token must not be able to trigger an outbound HIBP request (resource amplification
@@ -88,7 +89,7 @@ impl ResetPasswordUseCase {
         }
 
         // Prevent a single valid reset token from amplifying concurrent HIBP requests.
-        let inflight_key = format!("reset_inflight:{token_hash}");
+        let inflight_key = cache_keys::password_reset_inflight(&token_hash);
         if !self
             .token_store
             .set_if_not_exists(&inflight_key, "1", std::time::Duration::from_secs(10))
@@ -121,7 +122,7 @@ impl ResetPasswordUseCase {
             .map_err(|e| AppError::internal("invalid user id in token store", e))?;
 
         // Ensure a concurrent forgot-password request did not supersede this token.
-        let pointer_key = format!("reset_latest:{user_id}");
+        let pointer_key = cache_keys::password_reset_latest(user_id);
         if let Some(latest_hash) = self.token_store.get_token(&pointer_key).await?
             && latest_hash != token_hash
         {

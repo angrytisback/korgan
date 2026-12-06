@@ -8,6 +8,7 @@
 //! Every outbound trait is `Send + Sync + 'static` to support `Arc<dyn Trait>` dependency injection.
 
 pub mod cache;
+pub mod cache_keys;
 pub mod errors;
 pub mod repositories;
 pub mod services;

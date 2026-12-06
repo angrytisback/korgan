@@ -14,6 +14,7 @@ use crate::domain::entities::{AuditEventStatus, AuditLog, User};
 use crate::domain::errors::FieldViolation;
 use crate::domain::value_objects::{EmailAddress, RawPassword, Username};
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::UserRepository;
 use crate::ports::services::{HibpClient, PasswordHasher};
 
@@ -114,7 +115,7 @@ impl RegisterUserUseCase {
         );
 
         let (raw_token, token_hash) = generate_opaque_token();
-        let token_key = format!("verify_email:{token_hash}");
+        let token_key = cache_keys::email_verification(&token_hash);
 
         // The new account, its verification token, and its audit entry succeed together:
         // if storing the verification token fails, the Postgres transaction rolls back

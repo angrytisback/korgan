@@ -19,6 +19,7 @@ use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog, Session};
 use crate::domain::value_objects::UserId;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, SecretCipher, TokenSigner, TotpService};
 
@@ -114,7 +115,7 @@ impl VerifyMfaLoginUseCase {
         cmd.validate()?;
 
         let ticket_hash = hash_token(&cmd.mfa_ticket);
-        let key = format!("mfa_ticket:{ticket_hash}");
+        let key = cache_keys::mfa_ticket(&ticket_hash);
 
         // Single-use: atomically retrieve and delete ticket
         let Some(user_id_str) = self.token_store.get_and_delete(&key).await? else {
@@ -163,7 +164,7 @@ impl VerifyMfaLoginUseCase {
 
         // Verify either 6-digit TOTP or 8-char backup code
         if code.len() == 6 {
-            let replay_key = format!("totp_used:{user_id}:{code}");
+            let replay_key = cache_keys::totp_replay(user_id, code);
             let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
             let ok = {
                 let secret_bytes = decrypt_active_totp_secret(

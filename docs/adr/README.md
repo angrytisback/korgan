@@ -14,3 +14,4 @@
 | [0010](0010-keep-single-crate-for-now.md) | Keep a single crate; enforce boundaries with the linter | Accepted |
 | [0011](0011-audit-chain-ordering-and-timestamp-precision.md) | Audit chain ordering: microsecond timestamps and link-ordered tie groups | Accepted |
 | [0012](0012-single-round-trip-auth-context.md) | Resolve the authenticated principal in one database round trip | Accepted, implemented |
+| [0013](0013-central-cache-key-registry.md) | One registry for token-store keys | Accepted, implemented |

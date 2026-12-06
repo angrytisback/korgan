@@ -8,6 +8,7 @@ use crate::application::error::AppError;
 use crate::domain::entities::AccountStatus;
 use crate::domain::value_objects::{SessionId, UserId};
 use crate::ports::cache::{TokenStore, WsTicketPayload};
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 
 /// Upper bound for a client-presented WebSocket ticket (genuine ones are 43 characters).
@@ -77,7 +78,7 @@ impl VerifyWsTicketUseCase {
         };
 
         // Check if session has been revoked/blacklisted in Redis: blacklist:session:{sid}
-        let blacklist_key = format!("blacklist:session:{}", payload.sid);
+        let blacklist_key = cache_keys::session_blacklist(&payload.sid);
         if self.token_store.get_token(&blacklist_key).await?.is_some() {
             return Err(AppError::TokenInvalid);
         }

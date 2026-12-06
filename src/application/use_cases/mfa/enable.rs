@@ -19,6 +19,7 @@ use crate::domain::entities::{AuditEventStatus, AuditLog, UserMfa};
 use crate::domain::errors::FieldViolation;
 use crate::domain::value_objects::SessionId;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{SecretCipher, TotpService};
 
@@ -193,7 +194,7 @@ impl EnableTotpUseCase {
 
         // Mark this 6-digit enrollment code as used so it cannot be replayed on
         // login or disable within the same 30s/120s window.
-        let replay_key = format!("totp_used:{user_id}:{}", cmd.code);
+        let replay_key = cache_keys::totp_replay(user_id, &cmd.code);
         // Enrolment has already committed, so a cache failure must not fail the request, but
         // it silently disables replay protection for this code: make it visible.
         if let Err(error) = self

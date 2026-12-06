@@ -21,6 +21,7 @@ use crate::domain::entities::{
     audit_events,
 };
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{OAuthAccountRepository, SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, OAuthProfile, OAuthProviderPort, TokenSigner};
 
@@ -173,7 +174,7 @@ impl OAuthCallbackUseCase {
         let (raw_ticket, ticket_hash) = generate_opaque_token();
         self.token_store
             .set_token(
-                &format!("mfa_ticket:{ticket_hash}"),
+                &cache_keys::mfa_ticket(&ticket_hash),
                 &encode_mfa_ticket_value(&user_id, PrimaryFactor::OAuth),
                 self.mfa_ticket_ttl,
             )

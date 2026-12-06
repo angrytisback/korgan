@@ -10,6 +10,7 @@ use crate::adapters::inbound::http::state::AppState;
 use crate::config::TokenDeliveryMode;
 use crate::domain::entities::{AccountStatus, User, UserRole};
 use crate::domain::value_objects::{SessionId, UserId};
+use crate::ports::cache_keys;
 use crate::ports::services::AccessTokenClaims;
 
 /// Authenticated user context injected into protected handlers.
@@ -129,7 +130,7 @@ async fn authenticate_request(
     }
 
     // Distributed revocation check: fail-closed if blacklisted in Redis or on cache failure
-    let blacklist_key = format!("blacklist:session:{}", claims.sid);
+    let blacklist_key = cache_keys::session_blacklist(claims.sid);
     match state.token_store.get_token(&blacklist_key).await {
         Ok(Some(_)) => return Err(ApiError::new(ErrorKind::TokenInvalid)),
         Ok(None) => {}

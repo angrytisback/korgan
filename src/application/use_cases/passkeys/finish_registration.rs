@@ -15,6 +15,7 @@ use crate::domain::entities::{AuditEventStatus, AuditLog, Passkey, audit_events}
 use crate::domain::errors::DomainError;
 use crate::domain::value_objects::{RequestId, UserId};
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::PasskeyRepository;
 use crate::ports::services::WebAuthnService;
 
@@ -66,7 +67,7 @@ impl FinishPasskeyRegistrationUseCase {
     ) -> Result<PasskeyRegistrationFinishResult, AppError> {
         cmd.validate()?;
 
-        let cache_key = format!("passkey:reg:{user_id}:{}", cmd.challenge_id);
+        let cache_key = cache_keys::passkey_registration_challenge(user_id, cmd.challenge_id);
         let state_json = self.token_store.get_and_delete(&cache_key).await?;
         let reg_state = state_json
             .as_deref()
