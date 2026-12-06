@@ -275,7 +275,7 @@ impl SessionRepository for PostgresSessionRepository {
                 amr
             FROM sessions
             WHERE user_id = $1
-            ORDER BY last_active_at DESC
+            ORDER BY last_active_at DESC, id DESC
             LIMIT $2 OFFSET $3
             "#,
         )

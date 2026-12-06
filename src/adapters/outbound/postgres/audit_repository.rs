@@ -236,7 +236,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
                 created_at
             FROM audit_logs
             WHERE user_id = $1
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT $2 OFFSET $3
             "#,
         )
@@ -269,7 +269,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
                 entry_hash,
                 created_at
             FROM audit_logs
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT $1 OFFSET $2
             "#,
         )
