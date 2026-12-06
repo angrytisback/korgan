@@ -5,7 +5,7 @@ export SQLX_OFFLINE := true
 # Keep in sync with `rust-version` in Cargo.toml.
 MSRV := 1.94
 
-.PHONY: ci deny secrets workflows help build test test-arm64 build-arm64-musl test-db bench-db lint fmt fmt-check doc boundaries audit msrv check run
+.PHONY: ci deny secrets workflows help build test test-arm64 build-arm64-musl test-db test-real bench-db lint fmt fmt-check doc boundaries audit msrv check run
 
 help: ## List targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST)
@@ -22,6 +22,9 @@ test-arm64: ## Run the test suite for aarch64 under qemu-user via `cross` (needs
 
 build-arm64-musl: ## Static aarch64 musl release binary via `cross` (builds a target OpenSSL in the cross image, see Cross.toml)
 	OPENSSL_DIR=/opt/openssl-arm64-musl OPENSSL_STATIC=1 cross build --locked --release --target aarch64-unknown-linux-musl
+
+test-real: ## Whole suite incl. real PostgreSQL/Redis tests, against throwaway Docker containers
+	scripts/test-real.sh
 
 test-db: ## Tests against a real PostgreSQL (set KORGAN_TEST_DATABASE_URL, see tests/real_db.rs)
 	@test -n "$$KORGAN_TEST_DATABASE_URL" || { echo "set KORGAN_TEST_DATABASE_URL"; exit 1; }

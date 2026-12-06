@@ -96,3 +96,57 @@ All non-2xx HTTP responses return `Content-Type: application/problem+json` confo
   ]
 }
 ```
+
+---
+
+## 6. Runtime Flows
+
+### Authenticating a request
+
+Every protected route runs the `AuthUser` extractor (`src/adapters/inbound/http/extractors/auth.rs`). Revocation is checked on every request; there is no session cache, so a revoked session stops working immediately on every replica.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant X as AuthUser extractor
+    participant R as Redis
+    participant P as PostgreSQL
+    C->>X: Bearer token or __Host- cookie
+    X->>X: verify Ed25519 signature, exp, iss, aud (CPU only)
+    X->>R: GET blacklist:session:<sid>
+    R-->>X: hit = revoked, error = 503 (fail closed)
+    X->>P: one JOIN: session + owning user (ADR 0012)
+    P-->>X: row, error = 503 (fail closed)
+    X->>X: session valid and owned by sub, account active
+    X-->>C: handler runs (or 401 / 503)
+```
+
+### Startup and graceful shutdown (ADR 0004, ADR 0007)
+
+```mermaid
+flowchart TD
+    A[load config, fail fast on invalid values] --> B[build pools and composition root]
+    B --> C[run embedded migrations]
+    C --> D[start event worker and retention GC]
+    D --> E[bind HTTP and optional metrics listeners]
+    E --> F[serve until SIGINT or SIGTERM]
+    F --> G[stop accepting; in-flight requests get server.shutdown_grace]
+    G --> H[drain shielded tasks, bounded by workers.shutdown_drain]
+    H --> I[signal workers: event worker drains its queue and the audit outbox, GC stops]
+    I --> J[exit 0, or non-zero if the server or a worker failed]
+```
+
+One-shot CLI subcommands (`bootstrap`, `audit verify`, `user unlock`) share steps A to C and drain the event worker before exiting.
+
+### Where the guarantees live
+
+| Guarantee | Mechanism | Decision record |
+|---|---|---|
+| Audit entry commits with the state change | unit of work, transactional outbox, hash chain | ADR 0005, 0009, 0011 |
+| Mail can never block or lose audit entries | separate bounded queue, isolated worker path | ADR 0001 |
+| No work is silently cut off at shutdown | shielded tasks, ordered drain | ADR 0004 |
+| Layering is enforced | `scripts/check_boundaries.py` in CI (single crate by design) | ADR 0006, 0010 |
+| One database round trip to authenticate | `SessionRepository::find_with_owner` | ADR 0012 |
+
+All decisions are indexed in [`docs/adr/README.md`](docs/adr/README.md).
+
