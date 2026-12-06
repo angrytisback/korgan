@@ -139,14 +139,15 @@ async fn authenticate_request(
         }
     }
 
-    // Validate session state in database to ensure session has not been revoked or replaced
+    // Validate session state in database to ensure session has not been revoked or replaced.
+    // A failing dependency (Redis above, PostgreSQL here) is always a retryable 503, never a 500.
     let session = state
         .session_repo
         .find_by_id(&claims.sid)
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "failed to query session during auth extraction");
-            ApiError::new(ErrorKind::Internal)
+            ApiError::new(ErrorKind::ServiceUnavailable)
         })?
         .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
 
@@ -161,7 +162,7 @@ async fn authenticate_request(
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "failed to query user during auth extraction");
-            ApiError::new(ErrorKind::Internal)
+            ApiError::new(ErrorKind::ServiceUnavailable)
         })?
         .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
 
@@ -263,7 +264,7 @@ impl FromRequestParts<AppState> for StepUpUser {
                 .await
                 .map_err(|e| {
                     tracing::error!(error = %e, "failed to query user passkeys for step-up auth check");
-                    ApiError::new(ErrorKind::Internal)
+                    ApiError::new(ErrorKind::ServiceUnavailable)
                 })?;
             !passkeys.is_empty()
         };
@@ -1029,7 +1030,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn step_up_queries_passkeys_and_preserves_db_error_when_mfa_disabled() -> TestResult {
+    async fn step_up_queries_passkeys_and_maps_db_error_to_service_unavailable_when_mfa_disabled()
+    -> TestResult {
         let (state, passkey_repo) = build_step_up_test_state(false, true)?;
         let req = Request::builder()
             .header(AUTHORIZATION, "Bearer stub-token")
@@ -1039,7 +1041,7 @@ mod tests {
         let res = StepUpUser::from_request_parts(&mut parts, &state).await;
         assert_eq!(passkey_repo.calls.load(Ordering::SeqCst), 1);
         let err = res.err().ok_or("expected DB error to propagate")?;
-        assert_eq!(err.kind(), ErrorKind::Internal);
+        assert_eq!(err.kind(), ErrorKind::ServiceUnavailable);
         Ok(())
     }
 
