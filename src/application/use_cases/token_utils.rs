@@ -13,6 +13,7 @@ use crate::application::error::AppError;
 use crate::application::use_cases::shielded;
 use crate::domain::value_objects::SessionId;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::errors::PortError;
 use crate::ports::services::SecretCipher;
 
@@ -68,7 +69,6 @@ pub fn decode_mfa_ticket_value(
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const BACKUP_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const HEX_CHARS: &[u8; 16] = b"0123456789abcdef";
-const BLACKLIST_SESSION_PREFIX: &[u8; 18] = b"blacklist:session:";
 
 /// Default retention TTL for blacklisted session keys in cache (30 days).
 pub const SESSION_BLACKLIST_TTL: Duration = Duration::from_hours(720);
@@ -136,9 +136,10 @@ pub async fn blacklist_sessions(
         return shielded(move || {
             let token_store = token_store.clone();
             async move {
-                let mut key_buf = [0u8; 54];
-                let (prefix, uuid_part) = key_buf.split_at_mut(18);
-                prefix.copy_from_slice(BLACKLIST_SESSION_PREFIX);
+                let mut key_buf = [0u8; cache_keys::SESSION_BLACKLIST_KEY_LEN];
+                let (prefix, uuid_part) =
+                    key_buf.split_at_mut(cache_keys::SESSION_BLACKLIST_PREFIX.len());
+                prefix.copy_from_slice(cache_keys::SESSION_BLACKLIST_PREFIX.as_bytes());
                 let _ = sid.as_uuid().hyphenated().encode_lower(uuid_part);
                 let key = std::str::from_utf8(&key_buf)
                     .map_err(|e| AppError::internal("invalid UTF-8 in blacklist key", e))?;
@@ -154,14 +155,15 @@ pub async fn blacklist_sessions(
         let token_store = token_store.clone();
         let ids = ids.clone();
         async move {
-            let mut buf = vec![0u8; ids.len() * 54];
-            let (mut_chunks, _) = buf.as_chunks_mut::<54>();
+            let mut buf = vec![0u8; ids.len() * cache_keys::SESSION_BLACKLIST_KEY_LEN];
+            let (mut_chunks, _) = buf.as_chunks_mut::<{ cache_keys::SESSION_BLACKLIST_KEY_LEN }>();
             for (slot, sid) in mut_chunks.iter_mut().zip(ids.iter()) {
-                let (prefix, uuid_part) = slot.split_at_mut(18);
-                prefix.copy_from_slice(BLACKLIST_SESSION_PREFIX);
+                let (prefix, uuid_part) =
+                    slot.split_at_mut(cache_keys::SESSION_BLACKLIST_PREFIX.len());
+                prefix.copy_from_slice(cache_keys::SESSION_BLACKLIST_PREFIX.as_bytes());
                 let _ = sid.as_uuid().hyphenated().encode_lower(uuid_part);
             }
-            let (chunks, _) = buf.as_chunks::<54>();
+            let (chunks, _) = buf.as_chunks::<{ cache_keys::SESSION_BLACKLIST_KEY_LEN }>();
             let borrowed: Vec<(&str, &str, Duration)> = chunks
                 .iter()
                 .map(|chunk| {
@@ -564,17 +566,17 @@ mod tests {
 
         blacklist_sessions(store.clone(), &[s1], ttl).await?;
         assert_eq!(
-            store.get_token(&format!("blacklist:session:{s1}")).await?,
+            store.get_token(&cache_keys::session_blacklist(s1)).await?,
             Some("revoked".to_owned())
         );
 
         blacklist_sessions(store.clone(), &[s2, s3], ttl).await?;
         assert_eq!(
-            store.get_token(&format!("blacklist:session:{s2}")).await?,
+            store.get_token(&cache_keys::session_blacklist(s2)).await?,
             Some("revoked".to_owned())
         );
         assert_eq!(
-            store.get_token(&format!("blacklist:session:{s3}")).await?,
+            store.get_token(&cache_keys::session_blacklist(s3)).await?,
             Some("revoked".to_owned())
         );
         Ok(())

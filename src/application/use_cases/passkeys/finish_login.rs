@@ -21,6 +21,7 @@ use crate::domain::entities::{AuditEventStatus, AuditLog, Passkey, Session, audi
 use crate::domain::errors::DomainError;
 use crate::domain::value_objects::{RequestId, UserId};
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{PasskeyRepository, SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, TokenSigner, WebAuthnService};
 
@@ -181,7 +182,7 @@ impl FinishPasskeyLoginUseCase {
         request_id: RequestId,
     ) -> Result<(Passkey, WebauthnPasskey), AppError> {
         // 1. Atomically consume challenge state
-        let cache_key = format!("passkey:login:{challenge_id}");
+        let cache_key = cache_keys::passkey_login_challenge(challenge_id);
         let state_json = self.token_store.get_and_delete(&cache_key).await?;
         let auth_state = state_json
             .as_deref()

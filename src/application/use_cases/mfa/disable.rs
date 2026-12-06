@@ -15,6 +15,7 @@ use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
 use crate::domain::value_objects::{RawPassword, SessionId};
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{PasswordHasher, SecretCipher, TotpService};
 
@@ -153,7 +154,7 @@ impl DisableTotpUseCase {
                     })?;
                     store
                         .set_if_not_exists(
-                            &format!("totp_used:{}:{trimmed}", user.id),
+                            &cache_keys::totp_replay(user.id, trimmed),
                             "1",
                             std::time::Duration::from_secs(120),
                         )

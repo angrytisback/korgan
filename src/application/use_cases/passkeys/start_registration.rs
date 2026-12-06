@@ -9,6 +9,7 @@ use crate::application::dto::passkeys::PasskeyRegistrationStartResult;
 use crate::application::error::AppError;
 use crate::domain::value_objects::UserId;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::{PasskeyRepository, UserRepository};
 use crate::ports::services::WebAuthnService;
 
@@ -81,7 +82,7 @@ impl StartPasskeyRegistrationUseCase {
         let state_json = serde_json::to_string(&reg_state)
             .map_err(|e| AppError::internal("failed to serialize registration state", e))?;
 
-        let cache_key = format!("passkey:reg:{user_id}:{challenge_id}");
+        let cache_key = cache_keys::passkey_registration_challenge(user_id, challenge_id);
         self.token_store
             .set_token(&cache_key, &state_json, self.challenge_ttl)
             .await?;

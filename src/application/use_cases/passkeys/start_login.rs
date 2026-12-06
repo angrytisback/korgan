@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::application::dto::passkeys::PasskeyLoginStartResult;
 use crate::application::error::AppError;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::services::WebAuthnService;
 
 /// Orchestrates initiating discoverable WebAuthn passkey authentication.
@@ -52,7 +53,7 @@ impl StartPasskeyLoginUseCase {
         let state_json = serde_json::to_string(&auth_state)
             .map_err(|e| AppError::internal("failed to serialize authentication state", e))?;
 
-        let cache_key = format!("passkey:login:{challenge_id}");
+        let cache_key = cache_keys::passkey_login_challenge(challenge_id);
         self.token_store
             .set_token(&cache_key, &state_json, self.challenge_ttl)
             .await?;

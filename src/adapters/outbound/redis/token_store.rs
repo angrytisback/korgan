@@ -7,6 +7,7 @@ use deadpool_redis::Pool;
 use deadpool_redis::redis::{AsyncCommands, Script, cmd, pipe};
 
 use crate::ports::cache::{TokenStore, WsTicketPayload};
+use crate::ports::cache_keys;
 use crate::ports::errors::PortError;
 
 /// Atomic token consumption Lua script:
@@ -225,11 +226,7 @@ impl TokenStore for RedisTokenStore {
         ttl_sec: u64,
     ) -> Result<(), PortError> {
         let mut conn = self.get_conn().await?;
-        let key = if ticket.starts_with("ws:ticket:") {
-            ticket.to_string()
-        } else {
-            format!("ws:ticket:{ticket}")
-        };
+        let key = cache_keys::ws_ticket(ticket);
         let namespaced = self.namespaced_key(&key);
         let json = serde_json::to_string(payload)
             .map_err(|e| PortError::cache(format!("failed to serialize ws ticket payload: {e}")))?;
@@ -243,11 +240,7 @@ impl TokenStore for RedisTokenStore {
 
     async fn consume_ws_ticket(&self, ticket: &str) -> Result<Option<WsTicketPayload>, PortError> {
         let mut conn = self.get_conn().await?;
-        let key = if ticket.starts_with("ws:ticket:") {
-            ticket.to_string()
-        } else {
-            format!("ws:ticket:{ticket}")
-        };
+        let key = cache_keys::ws_ticket(ticket);
         let namespaced = self.namespaced_key(&key);
 
         let result: Option<String> = cmd("GETDEL")

@@ -10,6 +10,7 @@ use zeroize::Zeroize;
 use crate::application::error::AppError;
 use crate::domain::value_objects::{SessionId, UserId};
 use crate::ports::cache::{TokenStore, WsTicketPayload};
+use crate::ports::cache_keys;
 
 /// Ephemeral ticket issued for WebSocket connection authentication.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +53,7 @@ impl IssueWsTicketUseCase {
         role: String,
     ) -> Result<WsTicketResult, AppError> {
         // Defense-in-depth: reject immediately if session is revoked/blacklisted
-        let blacklist_key = format!("blacklist:session:{session_id}");
+        let blacklist_key = cache_keys::session_blacklist(session_id);
         if self.token_store.get_token(&blacklist_key).await?.is_some() {
             return Err(AppError::Unauthenticated);
         }

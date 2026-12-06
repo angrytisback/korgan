@@ -18,6 +18,7 @@ use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog, Session, User};
 use crate::domain::value_objects::{EmailAddress, RawPassword, UserId};
 use crate::ports::cache::{RateLimiterPort, TokenStore};
+use crate::ports::cache_keys;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, PasswordHasher, TokenSigner};
 
@@ -389,7 +390,7 @@ impl LoginUseCase {
         cmd: LoginCommand,
     ) -> Result<LoginOutcome, AppError> {
         let (raw_ticket, ticket_hash) = generate_opaque_token();
-        let ticket_key = format!("mfa_ticket:{ticket_hash}");
+        let ticket_key = cache_keys::mfa_ticket(&ticket_hash);
         self.token_store
             .set_token(
                 &ticket_key,

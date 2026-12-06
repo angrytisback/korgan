@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The audit repository now also maps a unique violation to a conflict like the others.
 - Offset-paginated and history queries order by `id` as a tie-breaker, so rows sharing a
   `created_at` (bulk imports) are never repeated or skipped across pages.
+- Every token-store (Redis) key is built by one registry, `ports::cache_keys` (ADR 0013); the key
+  formats are unchanged and pinned by a test, so no migration is needed.
 - Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
   tests that need PostgreSQL and Redis, against throwaway local containers.
 - Internal: the binary entry point and the retention GC purge are split into smaller functions

@@ -1,5 +1,6 @@
 //! Cache and ephemeral storage port interfaces.
 
+use crate::ports::cache_keys;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -98,11 +99,7 @@ pub trait TokenStore: Send + Sync + 'static {
         payload: &WsTicketPayload,
         ttl_sec: u64,
     ) -> Result<(), PortError> {
-        let key = if ticket.starts_with("ws:ticket:") {
-            ticket.to_string()
-        } else {
-            format!("ws:ticket:{ticket}")
-        };
+        let key = cache_keys::ws_ticket(ticket);
         let json = serde_json::to_string(payload)
             .map_err(|e| PortError::cache(format!("failed to serialize ws ticket payload: {e}")))?;
         self.set_token(&key, &json, Duration::from_secs(ttl_sec.max(1)))
@@ -111,11 +108,7 @@ pub trait TokenStore: Send + Sync + 'static {
 
     /// Atomically retrieves and deletes a one-time WebSocket/WebRTC ephemeral ticket (GETDEL).
     async fn consume_ws_ticket(&self, ticket: &str) -> Result<Option<WsTicketPayload>, PortError> {
-        let key = if ticket.starts_with("ws:ticket:") {
-            ticket.to_string()
-        } else {
-            format!("ws:ticket:{ticket}")
-        };
+        let key = cache_keys::ws_ticket(ticket);
         match self.get_and_delete(&key).await? {
             Some(json) => {
                 let payload = serde_json::from_str(&json).map_err(|e| {

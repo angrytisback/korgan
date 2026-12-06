@@ -13,6 +13,7 @@ use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
 use crate::domain::value_objects::EmailAddress;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::UserRepository;
 
 /// Default validity lifetime for password reset tokens (1 hour).
@@ -82,14 +83,14 @@ impl ForgotPasswordUseCase {
         let (raw_token, token_hash) = generate_opaque_token();
         let (key, value, pointer_key) = match &eligible_user {
             Some(user) => (
-                format!("reset_password:{token_hash}"),
+                cache_keys::password_reset(&token_hash),
                 user.id.to_string(),
-                format!("reset_latest:{}", user.id),
+                cache_keys::password_reset_latest(user.id),
             ),
             None => (
-                format!("reset_password_decoy:{token_hash}"),
+                cache_keys::password_reset_decoy(&token_hash),
                 String::from("decoy"),
-                format!("reset_latest_decoy:{token_hash}"),
+                cache_keys::password_reset_latest_decoy(&token_hash),
             ),
         };
 
@@ -104,8 +105,8 @@ impl ForgotPasswordUseCase {
             }
         };
         let stale_key = match (&eligible_user, previous) {
-            (Some(_), Some(old_hash)) => format!("reset_password:{old_hash}"),
-            _ => format!("reset_password_decoy:{token_hash}"),
+            (Some(_), Some(old_hash)) => cache_keys::password_reset(&old_hash),
+            _ => cache_keys::password_reset_decoy(&token_hash),
         };
         if let Err(error) = self.token_store.delete_token(&stale_key).await {
             tracing::warn!(%error, "forgot-password: failed to burn the superseded reset token");

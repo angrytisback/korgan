@@ -13,6 +13,7 @@ use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
 use crate::domain::value_objects::UserId;
 use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::UserRepository;
 
 /// Coordinates e-mail confirmation via single-use token.
@@ -54,7 +55,7 @@ impl VerifyEmailUseCase {
         cmd.validate()?;
 
         let token_hash = hash_token(&cmd.token);
-        let key = format!("verify_email:{token_hash}");
+        let key = cache_keys::email_verification(&token_hash);
 
         // Single-use: atomically retrieve and delete token
         let Some(user_id_str) = self.token_store.get_and_delete(&key).await? else {
