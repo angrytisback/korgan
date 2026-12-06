@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The audit repository now also maps a unique violation to a conflict like the others.
 - Offset-paginated and history queries order by `id` as a tie-breaker, so rows sharing a
   `created_at` (bulk imports) are never repeated or skipped across pages.
+- New RED metrics: `korgan_http_requests_total{method,route,status}` and the histogram
+  `korgan_http_request_duration_seconds{method,route}` (bounded cardinality: route templates only),
+  documented in `docs/INFRASTRUCTURE.md`.
 - Every token-store (Redis) key is built by one registry, `ports::cache_keys` (ADR 0013); the key
   formats are unchanged and pinned by a test, so no migration is needed.
 - Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
