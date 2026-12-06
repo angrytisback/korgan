@@ -53,17 +53,18 @@ impl std::fmt::Debug for Ed25519JwtService {
 }
 
 impl Ed25519JwtService {
-    fn compute_header_b64(kid: &str) -> String {
+    fn compute_header_b64(kid: &str) -> Result<String, PortError> {
         let header = JwtHeader {
             alg: "EdDSA".to_string(),
             typ: Some("at+jwt".to_string()),
             kid: Some(kid.to_string()),
             crit: None,
         };
-        match serde_json::to_vec(&header) {
-            Ok(json) => BASE64_URL_SAFE_NO_PAD.encode(&json),
-            Err(_) => String::new(),
-        }
+        // A serialisation failure must surface at construction: an empty cached header would
+        // otherwise make every signed token malformed (`.payload.signature`).
+        let json = serde_json::to_vec(&header)
+            .map_err(|e| PortError::crypto(format!("failed to serialise JWT header: {e}")))?;
+        Ok(BASE64_URL_SAFE_NO_PAD.encode(&json))
     }
 
     fn compute_jwks(
@@ -108,23 +109,29 @@ impl Ed25519JwtService {
     }
 
     /// Creates an [`Ed25519JwtService`] with an active signing key and optional additional verifying keys.
-    #[must_use]
+    ///
+    /// Every other constructor funnels through here so the cached header and JWKS are built
+    /// in exactly one place.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PortError`] if the JWT header cannot be serialised.
     pub fn new(
         signing_key: SigningKey,
         kid: Option<String>,
         additional_keys: HashMap<String, VerifyingKey>,
-    ) -> Self {
+    ) -> Result<Self, PortError> {
         let verifying_key = signing_key.verifying_key();
         let kid = kid.unwrap_or_else(|| Self::compute_kid(&verifying_key));
         let mut verifying_keys = additional_keys;
         verifying_keys.insert(kid.clone(), verifying_key);
 
-        let cached_header_b64 = Self::compute_header_b64(&kid);
+        let cached_header_b64 = Self::compute_header_b64(&kid)?;
         let retired_key_expiries = HashMap::new();
         let cached_jwks =
             Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
 
-        Self {
+        Ok(Self {
             signing_key,
             verifying_key,
             verifying_keys,
@@ -132,7 +139,7 @@ impl Ed25519JwtService {
             kid,
             cached_header_b64,
             cached_jwks,
-        }
+        })
     }
 
     /// Loads an [`Ed25519JwtService`] from a PKCS#8 PEM string.
@@ -143,54 +150,18 @@ impl Ed25519JwtService {
     pub fn from_pkcs8_pem(pem: &str, kid: Option<String>) -> Result<Self, PortError> {
         let signing_key = SigningKey::from_pkcs8_pem(pem)
             .map_err(|e| PortError::crypto(format!("failed to parse Ed25519 PKCS#8 PEM: {e}")))?;
-        let verifying_key = signing_key.verifying_key();
-        let kid = kid.unwrap_or_else(|| Self::compute_kid(&verifying_key));
-        let mut verifying_keys = HashMap::new();
-        verifying_keys.insert(kid.clone(), verifying_key);
-
-        let cached_header_b64 = Self::compute_header_b64(&kid);
-        let retired_key_expiries = HashMap::new();
-        let cached_jwks =
-            Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
-
-        Ok(Self {
-            signing_key,
-            verifying_key,
-            verifying_keys,
-            retired_key_expiries,
-            kid,
-            cached_header_b64,
-            cached_jwks,
-        })
+        Self::new(signing_key, kid, HashMap::new())
     }
 
     /// Generates a fresh random Ed25519 key pair (useful for tests and ephemeral environments).
     ///
     /// # Errors
     ///
-    /// Returns [`PortError`] if key generation fails.
+    /// Returns [`PortError`] if the service cannot be initialised.
     pub fn generate(kid: Option<String>) -> Result<Self, PortError> {
         let mut rng = rand::rng();
         let signing_key = SigningKey::generate(&mut rng);
-        let verifying_key = signing_key.verifying_key();
-        let kid = kid.unwrap_or_else(|| Self::compute_kid(&verifying_key));
-        let mut verifying_keys = HashMap::new();
-        verifying_keys.insert(kid.clone(), verifying_key);
-
-        let cached_header_b64 = Self::compute_header_b64(&kid);
-        let retired_key_expiries = HashMap::new();
-        let cached_jwks =
-            Self::compute_jwks(&kid, &verifying_keys, &retired_key_expiries, Utc::now());
-
-        Ok(Self {
-            signing_key,
-            verifying_key,
-            verifying_keys,
-            retired_key_expiries,
-            kid,
-            cached_header_b64,
-            cached_jwks,
-        })
+        Self::new(signing_key, kid, HashMap::new())
     }
 
     /// Registers an additional verifying public key for key rotation verification.
