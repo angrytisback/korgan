@@ -208,6 +208,16 @@ In addition to the global budget, `POST /auth/register`, `POST /password/forgot`
 - `/health`, `/health/live`, `/health/ready` and `/metrics` bypass the Redis rate limiter. Liveness therefore stays `200` during a Redis outage; readiness returns `503` when PostgreSQL or Redis is unreachable.
 - `server.metrics_addr` (required in production, optional otherwise; e.g. `127.0.0.1:9100`): serve `/metrics` on a dedicated listener instead of the public one. When set, `/metrics` is no longer reachable on the public port.
 
+### HTTP metrics (RED)
+Every request outside the probe/metrics paths is counted and timed by the outermost middleware, so shed (`503`), rate-limited (`429`) and timed-out (`408`) requests appear too:
+
+| Metric | Labels | Use |
+| :--- | :--- | :--- |
+| `korgan_http_requests_total` | `method`, `route`, `status` | rate and error ratio per route (`sum by (route) (rate(...{status=~"5.."}[5m]))`) |
+| `korgan_http_request_duration_seconds` (histogram) | `method`, `route` | latency SLOs: `histogram_quantile(0.99, sum by (le, route) (rate(..._bucket[5m])))` |
+
+`route` is the matched route *template* (`/api/v1/auth/oauth/{provider}/url`), never the concrete path; requests matching no route share `route="unmatched"` and non-standard methods report `method="OTHER"`, so label cardinality is bounded. Buckets: 5 ms to 10 s.
+
 ### Graceful shutdown
 On `SIGTERM`/`SIGINT` Korgan stops accepting connections, waits up to `server.shutdown_grace_secs` for in-flight requests, drains shielded tasks (`workers.shutdown_drain_secs`), then signals and joins the workers. Workers are drained even if the server itself failed, and a worker that terminated abnormally makes the process exit with a non-zero code.
 

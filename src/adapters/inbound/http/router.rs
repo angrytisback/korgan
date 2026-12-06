@@ -24,6 +24,7 @@ use super::handlers::{
     admin, auth, fallback, health, jwks, metrics, mfa, oauth, passkeys, password, sessions, users,
 };
 use super::middleware::concurrency::concurrency_limit_middleware;
+use super::middleware::http_metrics::http_metrics_middleware;
 use super::middleware::origin::origin_check_middleware;
 use super::middleware::rate_limit::{
     EndpointLimit, endpoint_rate_limit_middleware, rate_limit_middleware,
@@ -70,6 +71,7 @@ pub fn build_router(state: AppState) -> Result<Router, RouterError> {
     let cors = cors_layer(&settings)?;
 
     let middleware_stack = ServiceBuilder::new()
+        .layer(from_fn(http_metrics_middleware))
         .layer(SetSensitiveHeadersLayer::new([
             AUTHORIZATION,
             COOKIE,

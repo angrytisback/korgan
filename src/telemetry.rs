@@ -9,13 +9,23 @@
 
 use std::sync::OnceLock;
 
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use thiserror::Error;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::config::{LogFormat, TelemetrySettings};
+
+/// HTTP requests served, by method, route template and status code.
+pub const REQUESTS_TOTAL: &str = "korgan_http_requests_total";
+/// HTTP request duration in seconds, by method and route template.
+pub const REQUEST_DURATION_SECONDS: &str = "korgan_http_request_duration_seconds";
+/// Histogram bucket upper bounds (seconds). Native buckets, unlike quantile summaries, can be
+/// aggregated across replicas.
+pub const REQUEST_DURATION_BUCKETS: [f64; 11] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
 
 static PROMETHEUS_HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
@@ -45,7 +55,13 @@ pub fn init_prometheus() -> Result<PrometheusHandle, TelemetryError> {
         return Ok(handle.clone());
     }
 
-    let handle = match PrometheusBuilder::new().install_recorder() {
+    let builder = PrometheusBuilder::new()
+        .set_buckets_for_metric(
+            Matcher::Full(REQUEST_DURATION_SECONDS.to_owned()),
+            &REQUEST_DURATION_BUCKETS,
+        )
+        .map_err(|e| TelemetryError::Metrics(e.to_string()))?;
+    let handle = match builder.install_recorder() {
         Ok(h) => h,
         Err(e) => {
             if let Some(existing) = PROMETHEUS_HANDLE.get() {
