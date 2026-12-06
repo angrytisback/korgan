@@ -6,6 +6,7 @@ use ipnetwork::IpNetwork;
 use sqlx::{PgPool, QueryBuilder};
 
 use crate::adapters::outbound::postgres::db::DbConn;
+use crate::adapters::outbound::postgres::errors::map_sqlx_error;
 use crate::adapters::outbound::postgres::models::AuditLogRow;
 use crate::domain::entities::AuditLog;
 use crate::domain::value_objects::UserId;
@@ -58,11 +59,6 @@ impl PostgresAuditLogRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-
-    /// Maps sqlx database errors to standard [`PortError`] values.
-    fn map_sqlx_error(e: sqlx::Error, action: &'static str) -> PortError {
-        PortError::database(format!("{action} failed: {e}"))
-    }
 }
 
 #[async_trait]
@@ -72,13 +68,13 @@ impl AuditLogRepository for PostgresAuditLogRepository {
             .pool
             .begin()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "begin transaction"))?;
+            .map_err(|e| map_sqlx_error(e, "begin transaction"))?;
 
         sqlx::query("SELECT pg_advisory_xact_lock($1);")
             .bind(AUDIT_LOCK_ID)
             .execute(&mut *tx)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "acquire advisory xact lock"))?;
+            .map_err(|e| map_sqlx_error(e, "acquire advisory xact lock"))?;
 
         let log_id = entry.id.to_uuid();
         let user_uuid = entry.user_id.as_ref().map(|u| u.to_uuid());
@@ -118,11 +114,11 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         .bind(entry.created_at)
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "append audit log"))?;
+        .map_err(|e| map_sqlx_error(e, "append audit log"))?;
 
         tx.commit()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "commit audit log"))?;
+            .map_err(|e| map_sqlx_error(e, "commit audit log"))?;
 
         metrics::gauge!("korgan_audit_chain_length").increment(1.0);
 
@@ -134,20 +130,20 @@ impl AuditLogRepository for PostgresAuditLogRepository {
             .pool
             .begin()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "begin transaction"))?;
+            .map_err(|e| map_sqlx_error(e, "begin transaction"))?;
 
         // Prevent concurrent chain forks across horizontal korgan instances
         sqlx::query("SELECT pg_advisory_xact_lock($1);")
             .bind(AUDIT_LOCK_ID)
             .execute(&mut *tx)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "acquire advisory xact lock"))?;
+            .map_err(|e| map_sqlx_error(e, "acquire advisory xact lock"))?;
 
         let latest_row: Option<(DateTime<Utc>, Option<String>)> =
             sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+                .map_err(|e| map_sqlx_error(e, "find_latest_entry_hash"))?;
 
         let prev_hash = latest_row.as_ref().and_then(|(_, hash)| hash.clone());
 
@@ -199,11 +195,11 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         .bind(entry.created_at)
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "append audit log"))?;
+        .map_err(|e| map_sqlx_error(e, "append audit log"))?;
 
         tx.commit()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "commit audit log"))?;
+            .map_err(|e| map_sqlx_error(e, "commit audit log"))?;
 
         metrics::gauge!("korgan_audit_chain_length").increment(1.0);
 
@@ -245,7 +241,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         .bind(offset_i64)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_by_user_id"))?;
+        .map_err(|e| map_sqlx_error(e, "list_by_user_id"))?;
 
         rows.into_iter().map(AuditLog::try_from).collect()
     }
@@ -277,7 +273,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         .bind(offset_i64)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_recent"))?;
+        .map_err(|e| map_sqlx_error(e, "list_recent"))?;
 
         rows.into_iter().map(AuditLog::try_from).collect()
     }
@@ -286,7 +282,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         let row: Option<(DateTime<Utc>, Option<String>)> = sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
             .fetch_optional(&self.pool)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+            .map_err(|e| map_sqlx_error(e, "find_latest_entry_hash"))?;
 
         Ok(row.and_then(|(_, hash)| hash))
     }
@@ -312,7 +308,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         )
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_all_chronological"))?;
+        .map_err(|e| map_sqlx_error(e, "list_all_chronological"))?;
 
         rows.into_iter().map(AuditLog::try_from).collect()
     }
@@ -348,7 +344,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         .bind(offset_i64)
         .fetch_all(&self.pool)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_chronological_paginated"))?;
+        .map_err(|e| map_sqlx_error(e, "list_chronological_paginated"))?;
 
         rows.into_iter().map(AuditLog::try_from).collect()
     }
@@ -361,7 +357,7 @@ impl AuditLogRepository for PostgresAuditLogRepository {
         )
         .fetch_one(&self.pool)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "count_all"))?;
+        .map_err(|e| map_sqlx_error(e, "count_all"))?;
 
         Ok(u64::try_from(count).unwrap_or(0))
     }
@@ -374,12 +370,12 @@ impl AuditOutbox for PostgresAuditLogRepository {
         // entry commits atomically with the state change it describes.
         let mut conn = DbConn::acquire(&self.pool)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "acquire connection"))?;
+            .map_err(|e| map_sqlx_error(e, "acquire connection"))?;
         sqlx::query("INSERT INTO audit_outbox (payload) VALUES ($1)")
             .bind(sqlx::types::Json(entry))
             .execute(&mut *conn)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "enqueue audit entry"))?;
+            .map_err(|e| map_sqlx_error(e, "enqueue audit entry"))?;
         drop(conn);
 
         Ok(())
@@ -390,14 +386,14 @@ impl AuditOutbox for PostgresAuditLogRepository {
             .pool
             .begin()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "begin transaction"))?;
+            .map_err(|e| map_sqlx_error(e, "begin transaction"))?;
 
         // Same lock as `append_and_chain`: one writer extends the chain at a time.
         sqlx::query("SELECT pg_advisory_xact_lock($1);")
             .bind(AUDIT_LOCK_ID)
             .execute(&mut *tx)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "acquire advisory xact lock"))?;
+            .map_err(|e| map_sqlx_error(e, "acquire advisory xact lock"))?;
 
         let queued: Vec<(i64, serde_json::Value)> = sqlx::query_as(
             r#"
@@ -412,7 +408,7 @@ impl AuditOutbox for PostgresAuditLogRepository {
         .bind(i64::from(limit))
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "read audit outbox"))?;
+        .map_err(|e| map_sqlx_error(e, "read audit outbox"))?;
 
         if queued.is_empty() {
             return Ok(0);
@@ -422,7 +418,7 @@ impl AuditOutbox for PostgresAuditLogRepository {
             sqlx::query_as(LATEST_CHAIN_ENTRY_SQL)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "find_latest_entry_hash"))?;
+                .map_err(|e| map_sqlx_error(e, "find_latest_entry_hash"))?;
 
         let (mut prev_created_at, mut prev_hash) = match latest_row {
             Some((created_at, hash)) => (Some(created_at), hash),
@@ -477,7 +473,7 @@ impl AuditOutbox for PostgresAuditLogRepository {
             query
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "batch chain audit entries"))?;
+                .map_err(|e| map_sqlx_error(e, "batch chain audit entries"))?;
         }
 
         if !done.is_empty() {
@@ -485,21 +481,21 @@ impl AuditOutbox for PostgresAuditLogRepository {
                 .bind(&done)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "delete drained audit entries"))?;
+                .map_err(|e| map_sqlx_error(e, "delete drained audit entries"))?;
         }
         if !poisoned.is_empty() {
             sqlx::query("UPDATE audit_outbox SET quarantined_at = NOW() WHERE seq = ANY($1)")
                 .bind(&poisoned)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "quarantine audit entries"))?;
+                .map_err(|e| map_sqlx_error(e, "quarantine audit entries"))?;
             metrics::counter!("korgan_audit_outbox_quarantined_total")
                 .increment(poisoned.len() as u64);
         }
 
         tx.commit()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "commit audit outbox drain"))?;
+            .map_err(|e| map_sqlx_error(e, "commit audit outbox drain"))?;
 
         metrics::gauge!("korgan_audit_chain_length").increment(done.len() as f64);
         Ok(u32::try_from(done.len()).unwrap_or(u32::MAX))
@@ -510,7 +506,7 @@ impl AuditOutbox for PostgresAuditLogRepository {
             sqlx::query_scalar("SELECT count(*) FROM audit_outbox WHERE quarantined_at IS NULL")
                 .fetch_one(&self.pool)
                 .await
-                .map_err(|e| Self::map_sqlx_error(e, "count audit outbox"))?;
+                .map_err(|e| map_sqlx_error(e, "count audit outbox"))?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
 }

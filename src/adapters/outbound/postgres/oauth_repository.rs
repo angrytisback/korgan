@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use sqlx::{Connection, PgPool};
 
 use crate::adapters::outbound::postgres::db::DbConn;
+use crate::adapters::outbound::postgres::errors::{map_acquire_error, map_sqlx_error};
 use crate::adapters::outbound::postgres::models::{OAuthAccountRow, PgAccountStatus};
 use crate::domain::entities::{OAuthAccount, OAuthProvider, User};
 use crate::domain::value_objects::UserId;
@@ -25,21 +26,7 @@ impl PostgresOAuthAccountRepository {
 
     /// Connection for one repository call (ambient transaction or pooled).
     async fn conn(&self) -> Result<DbConn, PortError> {
-        DbConn::acquire(&self.pool)
-            .await
-            .map_err(|e| PortError::database(format!("failed to acquire connection: {e}")))
-    }
-
-    fn map_sqlx_error(e: sqlx::Error, action: &'static str) -> PortError {
-        if let Some(db_err) = e.as_database_error()
-            && db_err.code().as_deref() == Some("23505")
-        {
-            return PortError::conflict(format!(
-                "unique constraint violation during {action}: {}",
-                db_err.message()
-            ));
-        }
-        PortError::database(format!("{action} failed: {e}"))
+        DbConn::acquire(&self.pool).await.map_err(map_acquire_error)
     }
 }
 
@@ -70,7 +57,7 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_provider_and_id"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_provider_and_id"))?;
 
         row.map(OAuthAccount::try_from).transpose()
     }
@@ -101,7 +88,7 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
         )
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "create oauth account"))?;
+        .map_err(|e| map_sqlx_error(e, "create oauth account"))?;
 
         Ok(())
     }
@@ -115,7 +102,7 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
         let mut tx = conn
             .begin()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "begin link_oauth_account transaction"))?;
+            .map_err(|e| map_sqlx_error(e, "begin link_oauth_account transaction"))?;
 
         if let Some(user) = user {
             let pg_status: PgAccountStatus = user.status.into();
@@ -160,7 +147,7 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
             )
             .execute(&mut *tx)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "create user in link_oauth_account"))?;
+            .map_err(|e| map_sqlx_error(e, "create user in link_oauth_account"))?;
         }
 
         let id_uuid = account.id.to_uuid();
@@ -187,11 +174,11 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "create oauth account in link_oauth_account"))?;
+        .map_err(|e| map_sqlx_error(e, "create oauth account in link_oauth_account"))?;
 
         tx.commit()
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "commit link_oauth_account transaction"))?;
+            .map_err(|e| map_sqlx_error(e, "commit link_oauth_account transaction"))?;
 
         Ok(())
     }
@@ -217,7 +204,7 @@ impl OAuthAccountRepository for PostgresOAuthAccountRepository {
         )
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_by_user_id"))?;
+        .map_err(|e| map_sqlx_error(e, "list_by_user_id"))?;
 
         rows.into_iter().map(OAuthAccount::try_from).collect()
     }
