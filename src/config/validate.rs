@@ -389,6 +389,13 @@ impl Settings {
             if self.hibp.timeout_secs == 0 {
                 problems.push("hibp.timeout_secs must be greater than zero".to_owned());
             }
+            if self.hibp.fail_open && self.is_production() {
+                problems.push(
+                    "hibp.fail_open must be false in production: with it, breached-password screening \
+                     is skipped whenever the HIBP API is unreachable (NIST SP 800-63B)"
+                        .to_owned(),
+                );
+            }
         } else if self.is_production() {
             problems.push(
                 "hibp.enabled must be true in production (NIST SP 800-63B breached-password screening)"

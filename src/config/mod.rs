@@ -650,7 +650,8 @@ pub struct HibpSettings {
     pub api_url: String,
     /// Request timeout.
     pub timeout_secs: u64,
-    /// Accept passwords when HIBP is unreachable.
+    /// Accept passwords when HIBP is unreachable. Rejected at startup in production
+    /// (screening would silently stop whenever the API is down).
     pub fail_open: bool,
 }
 
@@ -1086,6 +1087,7 @@ mod tests {
                 "KORGAN__MAIL__SMTP__TLS".to_owned(),
                 "starttls".to_owned(),
             ),
+            ("KORGAN__HIBP__FAIL_OPEN".to_owned(), "false".to_owned()),
         ]);
         env
     }
@@ -1334,6 +1336,20 @@ mod tests {
 
         let settings = Settings::load_from_env(base_env())?;
         assert_eq!(settings.server.max_concurrent_requests, 4096);
+        Ok(())
+    }
+
+    #[test]
+    fn production_rejects_hibp_fail_open() -> TestResult {
+        Settings::load_from_env(production_env())?;
+
+        let mut env = production_env();
+        env.insert("KORGAN__HIBP__FAIL_OPEN".to_owned(), "true".to_owned());
+        let problems = problems_of(Settings::load_from_env(env));
+        assert!(problems.iter().any(|p| p.contains("hibp.fail_open")));
+
+        // Development keeps the permissive default.
+        Settings::load_from_env(base_env())?;
         Ok(())
     }
 

@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Ed25519JwtService::new` now returns `Result` (the cached JWT header is built fallibly instead of
   falling back to an empty string); `from_pkcs8_pem` and `generate` are unchanged.
 
+- **Behaviour change:** authentication lookups (session, user, step-up passkey list) that fail
+  because PostgreSQL is unavailable now answer `503 Service Unavailable`, consistent with the Redis
+  blacklist check, instead of `500 Internal Server Error`.
+- **Upgrade note:** `hibp.fail_open = true` is now rejected at startup when `server.environment` is
+  `production` (the shipped default is `true`). Set `KORGAN__HIBP__FAIL_OPEN=false` before upgrading.
+
 ### Fixed
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
