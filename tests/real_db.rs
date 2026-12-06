@@ -393,6 +393,50 @@ async fn user_and_session_repositories_work_on_a_real_database() -> TestResult {
 
 #[tokio::test]
 #[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn offset_pagination_is_deterministic_when_timestamps_tie() -> TestResult {
+    use std::collections::HashSet;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+
+    // A bulk import commits many rows with one `created_at`; paging must still walk each exactly once.
+    let created_at = chrono::Utc::now();
+    let mut expected = HashSet::new();
+    for n in 100..105 {
+        let mut user = new_user(n)?;
+        user.created_at = created_at;
+        expected.insert(user.id);
+        users.create(&user).await?;
+    }
+
+    let mut seen = Vec::new();
+    for offset in [0_u64, 2, 4] {
+        seen.extend(
+            users
+                .list_paginated(2, offset)
+                .await?
+                .into_iter()
+                .map(|u| u.id),
+        );
+    }
+    let unique: HashSet<_> = seen.iter().copied().collect();
+    assert_eq!(seen.len(), 5, "every row appears on exactly one page");
+    assert_eq!(unique, expected);
+
+    let again: Vec<_> = users
+        .list_paginated(5, 0)
+        .await?
+        .into_iter()
+        .map(|u| u.id)
+        .collect();
+    assert_eq!(again, seen, "the order must be identical across calls");
+
+    db.drop_db().await
+}
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
 async fn find_with_owner_joins_session_and_user_in_one_lookup() -> TestResult {
     use korgan::domain::entities::AccountStatus;
     use korgan::domain::value_objects::SessionId;

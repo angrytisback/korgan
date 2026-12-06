@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT password_hash\n            FROM password_history\n            WHERE user_id = $1\n            ORDER BY created_at DESC\n            LIMIT $2\n            ",
+  "query": "\n            SELECT password_hash\n            FROM password_history\n            WHERE user_id = $1\n            ORDER BY created_at DESC, id DESC\n            LIMIT $2\n            ",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "29592af436443e0412667e3d7ea645312f77ab87aef44a4c5c50ae9c0d312810"
+  "hash": "20b14166401c88ac725bbfe083a99ab3fa5b3aa04473ac790b940208e7025f50"
 }

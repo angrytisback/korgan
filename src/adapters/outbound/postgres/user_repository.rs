@@ -403,7 +403,7 @@ impl UserRepository for PostgresUserRepository {
             SELECT password_hash
             FROM password_history
             WHERE user_id = $1
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT $2
             "#,
             user_uuid,
@@ -832,7 +832,7 @@ impl UserRepository for PostgresUserRepository {
                 created_at,
                 updated_at
             FROM users
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT $1 OFFSET $2
             "#,
             limit_i64,
