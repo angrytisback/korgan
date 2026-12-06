@@ -11,6 +11,23 @@ use crate::ports::errors::PortError;
 
 /// Atomic token consumption Lua script:
 /// Retrieves token, compares against expected hash, and if matching, deletes it atomically.
+/// Longest expiry accepted for a stored token (100 years). Far above every configured lifetime
+/// (config validation caps them at 10 years) and far below what Redis can represent, so a bad
+/// `Duration` is rejected here instead of failing inside a running transaction.
+const MAX_EXPIRY_SECS: u64 = 100 * 365 * 24 * 60 * 60;
+
+/// Converts a TTL to whole seconds for `EX`: at least one second (a zero TTL must never mean
+/// "no expiry"), at most [`MAX_EXPIRY_SECS`].
+fn expiry_secs(ttl: Duration) -> Result<u64, PortError> {
+    let secs = ttl.as_secs().max(1);
+    if secs > MAX_EXPIRY_SECS {
+        return Err(PortError::cache(format!(
+            "token TTL of {secs}s exceeds the {MAX_EXPIRY_SECS}s maximum"
+        )));
+    }
+    Ok(secs)
+}
+
 const CONSUME_TOKEN_LUA: &str = r#"
 local current = redis.call('GET', KEYS[1])
 if not current then
@@ -73,7 +90,7 @@ impl TokenStore for RedisTokenStore {
     async fn set_token(&self, key: &str, token_hash: &str, ttl: Duration) -> Result<(), PortError> {
         let mut conn = self.get_conn().await?;
         let namespaced = self.namespaced_key(key);
-        let ttl_secs = ttl.as_secs().max(1);
+        let ttl_secs = expiry_secs(ttl)?;
 
         conn.set_ex::<_, _, ()>(namespaced, token_hash, ttl_secs)
             .await
@@ -149,7 +166,7 @@ impl TokenStore for RedisTokenStore {
     ) -> Result<bool, PortError> {
         let mut conn = self.get_conn().await?;
         let namespaced = self.namespaced_key(key);
-        let ttl_secs = ttl.as_secs().max(1);
+        let ttl_secs = expiry_secs(ttl)?;
 
         let result: Option<String> = cmd("SET")
             .arg(namespaced)
@@ -172,15 +189,20 @@ impl TokenStore for RedisTokenStore {
             return Ok(());
         }
 
+        // Validate every TTL before anything is queued. Redis has no rollback: a command that is
+        // rejected while EXEC runs (e.g. an out-of-range expiry) would leave its siblings written.
+        // With the inputs proven valid up front, MULTI/EXEC is all-or-nothing for the failures
+        // that remain (dropped connection, server restart).
+        let mut entries = Vec::with_capacity(items.len());
+        for &(key, val, ttl) in items {
+            entries.push((self.namespaced_key(key), val, expiry_secs(ttl)?));
+        }
+
         let mut conn = self.get_conn().await?;
-        // MULTI/EXEC: either every key is written (each with its TTL) or none is, so a dropped
-        // connection can never leave only part of a related token set behind.
         let mut p = pipe();
         p.atomic();
 
-        for &(key, val, ttl) in items {
-            let namespaced = self.namespaced_key(key);
-            let ttl_secs = ttl.as_secs().max(1);
+        for (namespaced, val, ttl_secs) in entries {
             p.cmd("SET")
                 .arg(namespaced)
                 .arg(val)
