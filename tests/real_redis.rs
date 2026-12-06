@@ -174,3 +174,27 @@ async fn batch_write_sets_every_key_with_its_ttl() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_REDIS_URL"]
+async fn batch_write_reports_a_rejected_command_and_writes_nothing() -> TestResult {
+    let store = RedisTokenStore::new(pool()?, prefix());
+    // An out-of-range TTL is rejected when the command is queued (EXECABORT): the whole
+    // MULTI/EXEC must fail and the valid sibling key must not be written.
+    let result = store
+        .set_tokens_batch(&[
+            ("ok", "1", Duration::from_secs(60)),
+            ("bad", "2", Duration::from_secs(u64::MAX)),
+        ])
+        .await;
+    assert!(
+        result.is_err(),
+        "a rejected command must surface as an error"
+    );
+    assert_eq!(
+        store.get_token("ok").await?,
+        None,
+        "the batch must be all-or-nothing"
+    );
+    Ok(())
+}
