@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Upgrade note:** `hibp.fail_open = true` is now rejected at startup when `server.environment` is
   `production` (the shipped default is `true`). Set `KORGAN__HIBP__FAIL_OPEN=false` before upgrading.
 
+- Authenticated requests resolve the session and its owning user in a single PostgreSQL round trip
+  (`SessionRepository::find_with_owner`, ADR 0012). Behaviour is unchanged; the lookup measured about
+  2.3× faster than the two queries on a local database.
+- `RedisTokenStore::set_tokens_batch` rejects an out-of-range TTL before queueing anything, so the
+  MULTI/EXEC batch is all-or-nothing (a rejected command inside EXEC used to leave its siblings written).
+
 ### Fixed
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.

@@ -141,30 +141,38 @@ async fn authenticate_request(
 
     // Validate session state in database to ensure session has not been revoked or replaced.
     // A failing dependency (Redis above, PostgreSQL here) is always a retryable 503, never a 500.
-    let session = state
+    // The owning user normally arrives with the session in the same round trip (ADR 0012).
+    let found = state
         .session_repo
-        .find_by_id(&claims.sid)
+        .find_with_owner(&claims.sid)
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "failed to query session during auth extraction");
             ApiError::new(ErrorKind::ServiceUnavailable)
         })?
         .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
+    let session = found.session;
 
     if !session.is_valid(now) || session.user_id != claims.sub {
         return Err(ApiError::new(ErrorKind::TokenInvalid));
     }
 
-    // Query user to ensure account exists and retrieve status/role
-    let user = state
-        .user_repo
-        .find_by_id(&claims.sub)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "failed to query user during auth extraction");
-            ApiError::new(ErrorKind::ServiceUnavailable)
-        })?
-        .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?;
+    // Ensure the account exists and retrieve status/role; adapters that cannot join return no owner.
+    let user = match found.owner {
+        Some(user) => user,
+        None => state
+            .user_repo
+            .find_by_id(&claims.sub)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "failed to query user during auth extraction");
+                ApiError::new(ErrorKind::ServiceUnavailable)
+            })?
+            .ok_or_else(|| ApiError::new(ErrorKind::TokenInvalid))?,
+    };
+    if user.id != claims.sub {
+        return Err(ApiError::new(ErrorKind::TokenInvalid));
+    }
 
     Ok((claims, user))
 }

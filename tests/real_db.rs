@@ -393,6 +393,144 @@ async fn user_and_session_repositories_work_on_a_real_database() -> TestResult {
 
 #[tokio::test]
 #[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn find_with_owner_joins_session_and_user_in_one_lookup() -> TestResult {
+    use korgan::domain::entities::AccountStatus;
+    use korgan::domain::value_objects::SessionId;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let sessions = PostgresSessionRepository::new(db.pool.clone());
+
+    let mut user = new_user(11)?;
+    user.status = AccountStatus::Active;
+    users.create(&user).await?;
+    let session = Session::new(
+        user.id,
+        "owner-hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        None,
+        None,
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&session).await?;
+
+    // Parity with the two separate lookups the extractor used to run.
+    let joined = sessions
+        .find_with_owner(&session.id)
+        .await?
+        .ok_or("session missing")?;
+    let plain_session = sessions
+        .find_by_id(&session.id)
+        .await?
+        .ok_or("session missing")?;
+    let plain_user = users.find_by_id(&user.id).await?.ok_or("user missing")?;
+    assert_eq!(joined.session.id, plain_session.id);
+    assert_eq!(joined.session.user_id, plain_session.user_id);
+    assert_eq!(joined.session.expires_at, plain_session.expires_at);
+    assert_eq!(joined.session.amr, plain_session.amr);
+    let owner = joined
+        .owner
+        .ok_or("the Postgres adapter must join the owner")?;
+    assert_eq!(owner.id, plain_user.id);
+    assert_eq!(owner.email, plain_user.email);
+    assert_eq!(owner.status, plain_user.status);
+    assert_eq!(owner.role, plain_user.role);
+    assert_eq!(owner.mfa_enabled, plain_user.mfa_enabled);
+
+    // A revoked session is still returned (state is judged by the caller), like `find_by_id`.
+    sessions
+        .revoke_by_id_and_user_id(&session.id, &user.id, "test")
+        .await?;
+    let revoked = sessions
+        .find_with_owner(&session.id)
+        .await?
+        .ok_or("revoked session must still be returned")?;
+    assert!(revoked.session.revoked_at.is_some());
+
+    // Unknown sessions yield nothing.
+    assert!(sessions.find_with_owner(&SessionId::new()).await?.is_none());
+
+    db.drop_db().await
+}
+
+/// Compares the two-lookup path with the joined lookup (ADR 0012). Prints timings; asserts
+/// nothing about speed because wall-clock thresholds are flaky. Run with `--nocapture`.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn bench_auth_lookup_round_trips() -> TestResult {
+    use korgan::domain::entities::AccountStatus;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    const ITERATIONS: u32 = 2_000;
+    const CONCURRENCY: usize = 16;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = Arc::new(PostgresUserRepository::new(db.pool.clone()));
+    let sessions = Arc::new(PostgresSessionRepository::new(db.pool.clone()));
+
+    let mut user = new_user(21)?;
+    user.status = AccountStatus::Active;
+    users.create(&user).await?;
+    let session = Session::new(
+        user.id,
+        "bench-hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        None,
+        None,
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&session).await?;
+
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..CONCURRENCY {
+        let (users, sessions) = (users.clone(), sessions.clone());
+        let (sid, uid) = (session.id, user.id);
+        tasks.push(tokio::spawn(async move {
+            for _ in 0..ITERATIONS / 16 {
+                sessions.find_by_id(&sid).await?;
+                users.find_by_id(&uid).await?;
+            }
+            Ok::<_, korgan::ports::PortError>(())
+        }));
+    }
+    for task in tasks {
+        task.await??;
+    }
+    let two_lookups = started.elapsed();
+
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for _ in 0..CONCURRENCY {
+        let sessions = sessions.clone();
+        let sid = session.id;
+        tasks.push(tokio::spawn(async move {
+            for _ in 0..ITERATIONS / 16 {
+                sessions.find_with_owner(&sid).await?;
+            }
+            Ok::<_, korgan::ports::PortError>(())
+        }));
+    }
+    for task in tasks {
+        task.await??;
+    }
+    let one_lookup = started.elapsed();
+
+    // A benchmark's only output is its report.
+    #[allow(clippy::print_stderr)]
+    {
+        eprintln!(
+            "auth lookup x{ITERATIONS} on {CONCURRENCY} tasks: two queries {two_lookups:?}, joined query {one_lookup:?}"
+        );
+    }
+    db.drop_db().await
+}
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
 async fn set_status_if_is_a_granular_compare_and_set() -> TestResult {
     use korgan::domain::entities::AccountStatus;
 
