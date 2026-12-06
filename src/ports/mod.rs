@@ -16,7 +16,7 @@ pub use cache::{RateLimitStatus, RateLimiterPort, TokenStore, WsTicketPayload};
 pub use errors::{BoxError, PortError};
 pub use repositories::{
     AuditLogRepository, AuditOutbox, OAuthAccountRepository, PasskeyRepository, SessionRepository,
-    UserRepository,
+    SessionWithOwner, UserRepository,
 };
 pub use services::{
     AccessTokenClaims, DecryptedSecret, HibpClient, MailProvider, OAuthProfile, OAuthProviderPort,

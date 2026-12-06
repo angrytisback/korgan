@@ -316,6 +316,15 @@ pub trait UserRepository: Send + Sync + 'static {
     }
 }
 
+/// A [`Session`] and, when the adapter could join it, the [`User`] that owns it.
+#[derive(Debug, Clone)]
+pub struct SessionWithOwner {
+    /// The session row.
+    pub session: Session,
+    /// The owning user, or `None` when the adapter did not load it.
+    pub owner: Option<User>,
+}
+
 /// Persistence operations for stateful rotating refresh token sessions.
 #[async_trait]
 pub trait SessionRepository: Send + Sync + 'static {
@@ -324,6 +333,19 @@ pub trait SessionRepository: Send + Sync + 'static {
 
     /// Retrieves a session by its unique [`SessionId`].
     async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, PortError>;
+
+    /// Retrieves a session together with its owning user in one lookup.
+    ///
+    /// Authenticating a request needs both rows; adapters that can fetch them in a single round
+    /// trip (see ADR 0012) override this. The default returns the session alone with
+    /// `owner: None`, and the caller then loads the user itself. Revocation semantics are those
+    /// of [`find_by_id`](Self::find_by_id): the session is returned whatever its state.
+    async fn find_with_owner(&self, id: &SessionId) -> Result<Option<SessionWithOwner>, PortError> {
+        Ok(self.find_by_id(id).await?.map(|session| SessionWithOwner {
+            session,
+            owner: None,
+        }))
+    }
 
     /// Retrieves a session by its refresh token SHA-256 hash.
     async fn find_by_token_hash(&self, token_hash: &str) -> Result<Option<Session>, PortError>;

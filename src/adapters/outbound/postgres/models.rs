@@ -177,6 +177,106 @@ pub struct SessionRow {
     pub amr: Vec<String>,
 }
 
+/// One joined `sessions` + `users` record; every column is aliased (`s_*` / `u_*`) because the
+/// two tables share names (`id`, `created_at`).
+#[derive(Debug, sqlx::FromRow)]
+pub struct SessionOwnerRow {
+    #[sqlx(rename = "s_id")]
+    pub s_id: Uuid,
+    #[sqlx(rename = "s_user_id")]
+    pub s_user_id: Uuid,
+    #[sqlx(rename = "s_token_family_id")]
+    pub s_token_family_id: Uuid,
+    #[sqlx(rename = "s_refresh_token_hash")]
+    pub s_refresh_token_hash: String,
+    #[sqlx(rename = "s_user_agent")]
+    pub s_user_agent: Option<String>,
+    #[sqlx(rename = "s_device_name")]
+    pub s_device_name: Option<String>,
+    #[sqlx(rename = "s_ip_address")]
+    pub s_ip_address: IpNetwork,
+    #[sqlx(rename = "s_is_replaced")]
+    pub s_is_replaced: bool,
+    #[sqlx(rename = "s_last_active_at")]
+    pub s_last_active_at: DateTime<Utc>,
+    #[sqlx(rename = "s_expires_at")]
+    pub s_expires_at: DateTime<Utc>,
+    #[sqlx(rename = "s_revoked_at")]
+    pub s_revoked_at: Option<DateTime<Utc>>,
+    #[sqlx(rename = "s_revoke_reason")]
+    pub s_revoke_reason: Option<String>,
+    #[sqlx(rename = "s_created_at")]
+    pub s_created_at: DateTime<Utc>,
+    #[sqlx(rename = "s_amr")]
+    pub s_amr: Vec<String>,
+    #[sqlx(rename = "u_id")]
+    pub u_id: Uuid,
+    #[sqlx(rename = "u_email")]
+    pub u_email: String,
+    #[sqlx(rename = "u_username")]
+    pub u_username: Option<String>,
+    #[sqlx(rename = "u_password_hash")]
+    pub u_password_hash: Option<String>,
+    #[sqlx(rename = "u_status")]
+    pub u_status: PgAccountStatus,
+    #[sqlx(rename = "u_role")]
+    pub u_role: String,
+    #[sqlx(rename = "u_email_verified_at")]
+    pub u_email_verified_at: Option<DateTime<Utc>>,
+    #[sqlx(rename = "u_mfa_enabled")]
+    pub u_mfa_enabled: bool,
+    #[sqlx(rename = "u_failed_login_attempts")]
+    pub u_failed_login_attempts: i16,
+    #[sqlx(rename = "u_locked_until")]
+    pub u_locked_until: Option<DateTime<Utc>>,
+    #[sqlx(rename = "u_deletion_scheduled_at")]
+    pub u_deletion_scheduled_at: Option<DateTime<Utc>>,
+    #[sqlx(rename = "u_created_at")]
+    pub u_created_at: DateTime<Utc>,
+    #[sqlx(rename = "u_updated_at")]
+    pub u_updated_at: DateTime<Utc>,
+}
+
+impl SessionOwnerRow {
+    /// Splits the joined record back into the two table rows.
+    #[must_use]
+    pub fn split(self) -> (SessionRow, UserRow) {
+        (
+            SessionRow {
+                id: self.s_id,
+                user_id: self.s_user_id,
+                token_family_id: self.s_token_family_id,
+                refresh_token_hash: self.s_refresh_token_hash,
+                user_agent: self.s_user_agent,
+                device_name: self.s_device_name,
+                ip_address: self.s_ip_address,
+                is_replaced: self.s_is_replaced,
+                last_active_at: self.s_last_active_at,
+                expires_at: self.s_expires_at,
+                revoked_at: self.s_revoked_at,
+                revoke_reason: self.s_revoke_reason,
+                created_at: self.s_created_at,
+                amr: self.s_amr,
+            },
+            UserRow {
+                id: self.u_id,
+                email: self.u_email,
+                username: self.u_username,
+                password_hash: self.u_password_hash,
+                status: self.u_status,
+                role: self.u_role,
+                email_verified_at: self.u_email_verified_at,
+                mfa_enabled: self.u_mfa_enabled,
+                failed_login_attempts: self.u_failed_login_attempts,
+                locked_until: self.u_locked_until,
+                deletion_scheduled_at: self.u_deletion_scheduled_at,
+                created_at: self.u_created_at,
+                updated_at: self.u_updated_at,
+            },
+        )
+    }
+}
+
 impl TryFrom<SessionRow> for Session {
     type Error = PortError;
 

@@ -5,11 +5,11 @@ use ipnetwork::IpNetwork;
 use sqlx::PgPool;
 
 use crate::adapters::outbound::postgres::db::DbConn;
-use crate::adapters::outbound::postgres::models::SessionRow;
-use crate::domain::entities::Session;
+use crate::adapters::outbound::postgres::models::{SessionOwnerRow, SessionRow};
+use crate::domain::entities::{Session, User};
 use crate::domain::value_objects::{SessionId, TokenFamilyId, UserId};
 use crate::ports::errors::PortError;
-use crate::ports::repositories::SessionRepository;
+use crate::ports::repositories::{SessionRepository, SessionWithOwner};
 
 /// PostgreSQL session repository backed by `sqlx::PgPool`.
 #[derive(Debug, Clone)]
@@ -122,6 +122,61 @@ impl SessionRepository for PostgresSessionRepository {
         metrics::gauge!("korgan_active_sessions_gauge").increment(1.0);
 
         Ok(())
+    }
+
+    async fn find_with_owner(&self, id: &SessionId) -> Result<Option<SessionWithOwner>, PortError> {
+        let mut conn = self.conn().await?;
+        let session_id = id.to_uuid();
+
+        let row = sqlx::query_as::<_, SessionOwnerRow>(
+            r#"
+            SELECT
+                s.id AS s_id,
+                s.user_id AS s_user_id,
+                s.token_family_id AS s_token_family_id,
+                s.refresh_token_hash AS s_refresh_token_hash,
+                s.user_agent AS s_user_agent,
+                s.device_name AS s_device_name,
+                s.ip_address AS s_ip_address,
+                s.is_replaced AS s_is_replaced,
+                s.last_active_at AS s_last_active_at,
+                s.expires_at AS s_expires_at,
+                s.revoked_at AS s_revoked_at,
+                s.revoke_reason AS s_revoke_reason,
+                s.created_at AS s_created_at,
+                s.amr AS s_amr,
+                u.id AS u_id,
+                u.email AS u_email,
+                u.username AS u_username,
+                u.password_hash AS u_password_hash,
+                u.status AS u_status,
+                u.role AS u_role,
+                u.email_verified_at AS u_email_verified_at,
+                u.mfa_enabled AS u_mfa_enabled,
+                u.failed_login_attempts AS u_failed_login_attempts,
+                u.locked_until AS u_locked_until,
+                u.deletion_scheduled_at AS u_deletion_scheduled_at,
+                u.created_at AS u_created_at,
+                u.updated_at AS u_updated_at
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.id = $1
+            "#,
+        )
+        .bind(session_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| Self::map_sqlx_error(e, "find_with_owner"))?;
+        drop(conn);
+
+        row.map(|row| {
+            let (session_row, user_row) = row.split();
+            Ok(SessionWithOwner {
+                session: Session::try_from(session_row)?,
+                owner: Some(User::try_from(user_row)?),
+            })
+        })
+        .transpose()
     }
 
     async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, PortError> {
