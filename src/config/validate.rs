@@ -17,6 +17,9 @@ const MAX_SERVER_TIMEOUT_SECS: u64 = 86_400;
 
 /// Upper bound for the account-deletion grace period.
 const MAX_DELETION_GRACE_DAYS: u32 = 3_650;
+/// Upper bound for `auth.max_failed_login_attempts`: the persisted counter is a Postgres
+/// `smallint`, so a larger threshold could never be reached and would silently clamp.
+const MAX_FAILED_LOGIN_ATTEMPTS: u16 = i16::MAX.unsigned_abs();
 
 impl Settings {
     pub(super) fn validate_server(&self, problems: &mut Vec<String>) {
@@ -262,6 +265,10 @@ impl Settings {
         }
         if auth.max_failed_login_attempts == 0 {
             problems.push("auth.max_failed_login_attempts must be at least 1".to_owned());
+        } else if auth.max_failed_login_attempts > MAX_FAILED_LOGIN_ATTEMPTS {
+            problems.push(format!(
+                "auth.max_failed_login_attempts must not exceed {MAX_FAILED_LOGIN_ATTEMPTS}"
+            ));
         }
         if auth.account_deletion_grace_days == 0 {
             problems.push("auth.account_deletion_grace_days must be at least 1".to_owned());
