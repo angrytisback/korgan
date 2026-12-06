@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RedisTokenStore::set_tokens_batch` rejects an out-of-range TTL before queueing anything, so the
   MULTI/EXEC batch is all-or-nothing (a rejected command inside EXEC used to leave its siblings written).
 
+- Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
+  tests that need PostgreSQL and Redis, against throwaway local containers.
+- Internal: the binary entry point and the retention GC purge are split into smaller functions
+  without behaviour changes.
+
 ### Fixed
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
