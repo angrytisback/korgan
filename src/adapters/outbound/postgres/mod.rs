@@ -2,6 +2,7 @@
 
 pub mod audit_repository;
 pub mod db;
+mod errors;
 pub mod models;
 pub mod oauth_repository;
 pub mod passkey_repository;

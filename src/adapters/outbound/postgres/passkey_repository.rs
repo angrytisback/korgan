@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 
 use crate::adapters::outbound::postgres::db::DbConn;
+use crate::adapters::outbound::postgres::errors::{map_acquire_error, map_sqlx_error};
 use crate::adapters::outbound::postgres::models::PasskeyRow;
 use crate::domain::entities::Passkey;
 use crate::domain::value_objects::{PasskeyId, UserId};
@@ -25,21 +26,7 @@ impl PostgresPasskeyRepository {
 
     /// Connection for one repository call (ambient transaction or pooled).
     async fn conn(&self) -> Result<DbConn, PortError> {
-        DbConn::acquire(&self.pool)
-            .await
-            .map_err(|e| PortError::database(format!("failed to acquire connection: {e}")))
-    }
-
-    fn map_sqlx_error(e: sqlx::Error, action: &'static str) -> PortError {
-        if let Some(db_err) = e.as_database_error()
-            && db_err.code().as_deref() == Some("23505")
-        {
-            return PortError::conflict(format!(
-                "unique constraint violation during {action}: {}",
-                db_err.message()
-            ));
-        }
-        PortError::database(format!("{action} failed: {e}"))
+        DbConn::acquire(&self.pool).await.map_err(map_acquire_error)
     }
 }
 
@@ -77,7 +64,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         )
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "save passkey"))?;
+        .map_err(|e| map_sqlx_error(e, "save passkey"))?;
 
         Ok(())
     }
@@ -105,7 +92,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find passkey by credential id"))?;
+        .map_err(|e| map_sqlx_error(e, "find passkey by credential id"))?;
 
         row.map(Passkey::try_from).transpose()
     }
@@ -132,7 +119,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find passkey by id"))?;
+        .map_err(|e| map_sqlx_error(e, "find passkey by id"))?;
 
         row.map(Passkey::try_from).transpose()
     }
@@ -160,7 +147,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         )
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list passkeys by user id"))?;
+        .map_err(|e| map_sqlx_error(e, "list passkeys by user id"))?;
 
         rows.into_iter().map(Passkey::try_from).collect()
     }
@@ -184,7 +171,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         .bind(user_uuid)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "delete passkey by id and user id"))?;
+        .map_err(|e| map_sqlx_error(e, "delete passkey by id and user id"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -214,7 +201,7 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         .bind(last_used_at)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "update passkey credential state"))?;
+        .map_err(|e| map_sqlx_error(e, "update passkey credential state"))?;
 
         if result.rows_affected() == 0 {
             if self.find_by_id(id).await?.is_none() {

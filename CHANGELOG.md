@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RedisTokenStore::set_tokens_batch` rejects an out-of-range TTL before queueing anything, so the
   MULTI/EXEC batch is all-or-nothing (a rejected command inside EXEC used to leave its siblings written).
 
+- Transient PostgreSQL failures (pool exhausted or closed, I/O errors, deadlock, serialization
+  failure, statement timeout, server shutting down, too many connections) now surface as
+  `503 Service Unavailable` instead of `500`; the five copies of `map_sqlx_error` are one module.
+  The audit repository now also maps a unique violation to a conflict like the others.
+- Offset-paginated and history queries order by `id` as a tie-breaker, so rows sharing a
+  `created_at` (bulk imports) are never repeated or skipped across pages.
 - Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
   tests that need PostgreSQL and Redis, against throwaway local containers.
 - Internal: the binary entry point and the retention GC purge are split into smaller functions

@@ -5,6 +5,7 @@ use ipnetwork::IpNetwork;
 use sqlx::PgPool;
 
 use crate::adapters::outbound::postgres::db::DbConn;
+use crate::adapters::outbound::postgres::errors::{map_acquire_error, map_sqlx_error};
 use crate::adapters::outbound::postgres::models::{SessionOwnerRow, SessionRow};
 use crate::domain::entities::{Session, User};
 use crate::domain::value_objects::{SessionId, TokenFamilyId, UserId};
@@ -26,22 +27,7 @@ impl PostgresSessionRepository {
 
     /// Connection for one repository call (ambient transaction or pooled).
     async fn conn(&self) -> Result<DbConn, PortError> {
-        DbConn::acquire(&self.pool)
-            .await
-            .map_err(|e| PortError::database(format!("failed to acquire connection: {e}")))
-    }
-
-    /// Maps sqlx database errors to standard [`PortError`] values.
-    fn map_sqlx_error(e: sqlx::Error, action: &'static str) -> PortError {
-        if let Some(db_err) = e.as_database_error()
-            && db_err.code().as_deref() == Some("23505")
-        {
-            return PortError::conflict(format!(
-                "unique constraint violation during {action}: {}",
-                db_err.message()
-            ));
-        }
-        PortError::database(format!("{action} failed: {e}"))
+        DbConn::acquire(&self.pool).await.map_err(map_acquire_error)
     }
 }
 
@@ -111,7 +97,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(&amr)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "create session"))?;
+        .map_err(|e| map_sqlx_error(e, "create session"))?;
 
         if result.rows_affected() == 0 {
             return Err(PortError::conflict(
@@ -166,7 +152,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(session_id)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_with_owner"))?;
+        .map_err(|e| map_sqlx_error(e, "find_with_owner"))?;
         drop(conn);
 
         row.map(|row| {
@@ -207,7 +193,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(session_id)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_id"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_id"))?;
         drop(conn);
 
         row.map(Session::try_from).transpose()
@@ -239,7 +225,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(token_hash)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_token_hash"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_token_hash"))?;
         drop(conn);
 
         row.map(Session::try_from).transpose()
@@ -284,7 +270,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(offset_i64)
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_by_user_id"))?;
+        .map_err(|e| map_sqlx_error(e, "list_by_user_id"))?;
         drop(conn);
 
         rows.into_iter().map(Session::try_from).collect()
@@ -314,7 +300,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(&amr)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "update session"))?;
+        .map_err(|e| map_sqlx_error(e, "update session"))?;
 
         Ok(())
     }
@@ -431,7 +417,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(created_at)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "rotate_atomic"))?;
+        .map_err(|e| map_sqlx_error(e, "rotate_atomic"))?;
 
         row.map(Session::try_from).transpose()
     }
@@ -465,7 +451,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(reason)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "revoke_by_id_and_user_id"))?;
+        .map_err(|e| map_sqlx_error(e, "revoke_by_id_and_user_id"))?;
 
         if row.is_some() {
             metrics::gauge!("korgan_active_sessions_gauge").decrement(1.0);
@@ -509,7 +495,7 @@ impl SessionRepository for PostgresSessionRepository {
             .bind(reason)
             .fetch_all(&mut *conn)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "revoke_family"))?;
+            .map_err(|e| map_sqlx_error(e, "revoke_family"))?;
             rows.extend(pass);
         }
 
@@ -559,7 +545,7 @@ impl SessionRepository for PostgresSessionRepository {
             .bind(reason)
             .fetch_all(&mut *conn)
             .await
-            .map_err(|e| Self::map_sqlx_error(e, "revoke_all_user_sessions"))?;
+            .map_err(|e| map_sqlx_error(e, "revoke_all_user_sessions"))?;
             rows.extend(pass);
         }
 
@@ -600,7 +586,7 @@ impl SessionRepository for PostgresSessionRepository {
         .bind(max_purge_i64)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "purge_expired"))?;
+        .map_err(|e| map_sqlx_error(e, "purge_expired"))?;
 
         let total_u64 = u64::try_from(row.0).unwrap_or(0);
         let active_u64 = u64::try_from(row.1).unwrap_or(0);
@@ -620,7 +606,7 @@ impl SessionRepository for PostgresSessionRepository {
         )
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "count_active"))?;
+        .map_err(|e| map_sqlx_error(e, "count_active"))?;
 
         Ok(u64::try_from(count).unwrap_or(0))
     }

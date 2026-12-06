@@ -393,6 +393,37 @@ async fn user_and_session_repositories_work_on_a_real_database() -> TestResult {
 
 #[tokio::test]
 #[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn an_exhausted_pool_surfaces_as_service_unavailable_not_an_internal_error() -> TestResult {
+    use korgan::ports::PortError;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let (base, _) = db
+        .admin_url
+        .rsplit_once('/')
+        .ok_or("admin url has no database component")?;
+    let tiny = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect(&format!("{base}/{}", db.name))
+        .await?;
+    let users = PostgresUserRepository::new(tiny.clone());
+
+    // Hold the only connection so the repository cannot get one.
+    let held = tiny.acquire().await?;
+    let result = users.find_by_id(&new_user(31)?.id).await;
+    drop(held);
+
+    assert!(
+        matches!(result, Err(PortError::ServiceUnavailable { .. })),
+        "pool exhaustion is transient and must map to ServiceUnavailable, got {result:?}"
+    );
+    tiny.close().await;
+    db.drop_db().await
+}
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
 async fn offset_pagination_is_deterministic_when_timestamps_tie() -> TestResult {
     use std::collections::HashSet;
 

@@ -6,6 +6,7 @@ use sqlx::{Connection, PgPool};
 use uuid::Uuid;
 
 use crate::adapters::outbound::postgres::db::DbConn;
+use crate::adapters::outbound::postgres::errors::{map_acquire_error, map_sqlx_error};
 use crate::adapters::outbound::postgres::models::{PgAccountStatus, UserMfaRow, UserRow};
 use crate::domain::entities::{AccountStatus, User, UserMfa};
 use crate::domain::value_objects::{EmailAddress, PasswordHash, UserId, Username};
@@ -27,22 +28,7 @@ impl PostgresUserRepository {
 
     /// Connection for one repository call (ambient transaction or pooled).
     async fn conn(&self) -> Result<DbConn, PortError> {
-        DbConn::acquire(&self.pool)
-            .await
-            .map_err(|e| PortError::database(format!("failed to acquire connection: {e}")))
-    }
-
-    /// Maps sqlx database errors to standard [`PortError`] values without leaking internal info.
-    fn map_sqlx_error(e: sqlx::Error, action: &'static str) -> PortError {
-        if let Some(db_err) = e.as_database_error()
-            && db_err.code().as_deref() == Some("23505")
-        {
-            return PortError::conflict(format!(
-                "unique constraint violation during {action}: {}",
-                db_err.message()
-            ));
-        }
-        PortError::database(format!("{action} failed: {e}"))
+        DbConn::acquire(&self.pool).await.map_err(map_acquire_error)
     }
 }
 
@@ -76,7 +62,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_id"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_id"))?;
         drop(conn);
 
         row.map(User::try_from).transpose()
@@ -110,7 +96,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_email"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_email"))?;
         drop(conn);
 
         row.map(User::try_from).transpose()
@@ -144,7 +130,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_by_username"))?;
+        .map_err(|e| map_sqlx_error(e, "find_by_username"))?;
         drop(conn);
 
         row.map(User::try_from).transpose()
@@ -194,7 +180,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "create user"))?;
+        .map_err(|e| map_sqlx_error(e, "create user"))?;
 
         Ok(())
     }
@@ -238,7 +224,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "update user"))?;
+        .map_err(|e| map_sqlx_error(e, "update user"))?;
 
         Ok(())
     }
@@ -266,7 +252,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "update_username"))?;
+        .map_err(|e| map_sqlx_error(e, "update_username"))?;
 
         if result.rows_affected() == 0 {
             return Err(PortError::not_found("user"));
@@ -306,7 +292,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "update password hash"))?;
+        .map_err(|e| map_sqlx_error(e, "update password hash"))?;
 
         if updated.rows_affected() == 0 {
             return Err(PortError::not_found("user"));
@@ -331,7 +317,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "insert password history"))?;
+        .map_err(|e| map_sqlx_error(e, "insert password history"))?;
 
         // 3. Prune old history entries beyond configured retention depth (deterministic tie-break on UUIDv7 id)
         sqlx::query!(
@@ -350,7 +336,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "prune password history"))?;
+        .map_err(|e| map_sqlx_error(e, "prune password history"))?;
 
         tx.commit()
             .await
@@ -384,7 +370,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(Utc::now())
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "rehash password"))?;
+        .map_err(|e| map_sqlx_error(e, "rehash password"))?;
 
         Ok(result.rows_affected() == 1)
     }
@@ -411,7 +397,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "get password history"))?;
+        .map_err(|e| map_sqlx_error(e, "get password history"))?;
         drop(conn);
 
         let mut hashes = Vec::with_capacity(rows.len());
@@ -445,7 +431,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(user_uuid)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_mfa"))?;
+        .map_err(|e| map_sqlx_error(e, "find_mfa"))?;
         drop(conn);
 
         row.map(UserMfa::try_from).transpose()
@@ -489,7 +475,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(mfa.updated_at)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "save_mfa"))?;
+        .map_err(|e| map_sqlx_error(e, "save_mfa"))?;
 
         if result.rows_affected() == 0 {
             return Err(PortError::conflict(
@@ -524,7 +510,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "set_status_if"))?;
+        .map_err(|e| map_sqlx_error(e, "set_status_if"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -548,7 +534,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "mark_email_verified"))?;
+        .map_err(|e| map_sqlx_error(e, "mark_email_verified"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -575,7 +561,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "activate_unverified_for_oauth"))?;
+        .map_err(|e| map_sqlx_error(e, "activate_unverified_for_oauth"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -604,7 +590,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: update users.mfa_enabled"))?;
+        .map_err(|e| map_sqlx_error(e, "enable_mfa: update users.mfa_enabled"))?;
 
         if user_result.rows_affected() == 0 {
             return Err(PortError::not_found("user"));
@@ -645,7 +631,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(mfa.updated_at)
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "enable_mfa: upsert user_mfa"))?;
+        .map_err(|e| map_sqlx_error(e, "enable_mfa: upsert user_mfa"))?;
 
         if mfa_result.rows_affected() == 0 {
             // Dropping `tx` rolls back the `users.mfa_enabled` update as well.
@@ -683,7 +669,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "disable user mfa_enabled flag"))?;
+        .map_err(|e| map_sqlx_error(e, "disable user mfa_enabled flag"))?;
 
         if updated.rows_affected() == 0 {
             return Err(PortError::not_found("user"));
@@ -698,7 +684,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "delete user_mfa record"))?;
+        .map_err(|e| map_sqlx_error(e, "delete user_mfa record"))?;
 
         tx.commit().await.map_err(|e| {
             PortError::database(format!("failed to commit delete_mfa transaction: {e}"))
@@ -729,7 +715,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(code_hash)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "consume_backup_code"))?;
+        .map_err(|e| map_sqlx_error(e, "consume_backup_code"))?;
 
         Ok(result.rows_affected() > 0)
     }
@@ -771,7 +757,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .fetch_optional(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "record_failed_login_atomic"))?;
+        .map_err(|e| map_sqlx_error(e, "record_failed_login_atomic"))?;
 
         match row {
             Some(r) => {
@@ -804,7 +790,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "reset_failed_logins"))?;
+        .map_err(|e| map_sqlx_error(e, "reset_failed_logins"))?;
 
         Ok(())
     }
@@ -840,7 +826,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "list_paginated"))?;
+        .map_err(|e| map_sqlx_error(e, "list_paginated"))?;
         drop(conn);
 
         rows.into_iter().map(User::try_from).collect()
@@ -855,7 +841,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "count_all"))?;
+        .map_err(|e| map_sqlx_error(e, "count_all"))?;
         drop(conn);
 
         Ok(u64::try_from(row.count).unwrap_or(0))
@@ -890,7 +876,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(max_purge_i64)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "purge_expired_unverified"))?;
+        .map_err(|e| map_sqlx_error(e, "purge_expired_unverified"))?;
         drop(conn);
 
         let count_u64 = u64::try_from(row.0).unwrap_or(0);
@@ -921,7 +907,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "schedule_deletion"))?;
+        .map_err(|e| map_sqlx_error(e, "schedule_deletion"))?;
 
         Ok(res.rows_affected() > 0)
     }
@@ -950,7 +936,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .execute(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "cancel_deletion"))?;
+        .map_err(|e| map_sqlx_error(e, "cancel_deletion"))?;
 
         Ok(res.rows_affected() > 0)
     }
@@ -978,7 +964,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(limit_i64)
         .fetch_all(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "find_due_for_deletion"))?;
+        .map_err(|e| map_sqlx_error(e, "find_due_for_deletion"))?;
 
         ids.into_iter()
             .map(|id| UserId::from_uuid(id).map_err(PortError::database))
@@ -1051,7 +1037,7 @@ impl UserRepository for PostgresUserRepository {
         .bind(now)
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "anonymize_and_purge_user"))?;
+        .map_err(|e| map_sqlx_error(e, "anonymize_and_purge_user"))?;
 
         let Some(_target) = row.target_id else {
             return Ok(None);
@@ -1085,7 +1071,7 @@ impl UserRepository for PostgresUserRepository {
         )
         .fetch_one(&mut *conn)
         .await
-        .map_err(|e| Self::map_sqlx_error(e, "has_admin_user"))?;
+        .map_err(|e| map_sqlx_error(e, "has_admin_user"))?;
         drop(conn);
 
         Ok(exists)
