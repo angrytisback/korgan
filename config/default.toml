@@ -134,6 +134,7 @@ enabled = true
 api_url = "https://api.pwnedpasswords.com"
 timeout_secs = 3
 # When the HIBP service is unreachable: true = allow, false = reject.
+# Startup refuses `true` when server.environment = "production" (set KORGAN__HIBP__FAIL_OPEN=false).
 fail_open = true
 
 [workers]
