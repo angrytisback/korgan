@@ -324,8 +324,8 @@ All CI/CD checks pass locally with zero warnings and zero errors under strict de
 | Boundary and Zero-Panic Linter | python3 scripts/check_boundaries.py | Asserts 0 forbidden imports across layers and 0 unwrap/expect in production code | Clean (0 violations) |
 | Code Formatting | cargo fmt --all -- --check | Asserts compliance with standard Rust formatting | Clean (0 diff) |
 | Static Analysis & Lints | SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings | Denies all warnings, clippy panics, and unwrap/expect calls | Clean (0 warnings, 0 errors) |
-| Dependency Vulnerability Audit | cargo audit --deny warnings | Scans Cargo.lock against the RustSec Advisory Database | Clean (0 vulnerabilities across 455 crates) |
-| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 446 passed, 0 failed (plus 18 real-PostgreSQL and 5 real-Redis tests) |
+| Dependency Vulnerability Audit | cargo audit --deny warnings (also with --file fuzz/Cargo.lock) | Scans both lockfiles against the RustSec Advisory Database | Clean (0 vulnerabilities across 499 + 509 crates) |
+| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 482 passed, 0 failed (plus 25 real-PostgreSQL and 6 real-Redis tests run by `make test-real`) |
 
 --------------------------------------------------------------------------------
 
