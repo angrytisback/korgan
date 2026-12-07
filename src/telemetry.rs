@@ -45,6 +45,17 @@ pub enum TelemetryError {
     Metrics(String),
 }
 
+/// The exporter configuration shared by the global recorder and its tests: the request duration
+/// histogram is rendered with native buckets instead of the exporter's default summary.
+fn prometheus_builder() -> Result<PrometheusBuilder, TelemetryError> {
+    PrometheusBuilder::new()
+        .set_buckets_for_metric(
+            Matcher::Full(REQUEST_DURATION_SECONDS.to_owned()),
+            &REQUEST_DURATION_BUCKETS,
+        )
+        .map_err(|e| TelemetryError::Metrics(e.to_string()))
+}
+
 /// Installs the global Prometheus metrics recorder. If already installed, returns the existing handle.
 ///
 /// # Errors
@@ -55,13 +66,7 @@ pub fn init_prometheus() -> Result<PrometheusHandle, TelemetryError> {
         return Ok(handle.clone());
     }
 
-    let builder = PrometheusBuilder::new()
-        .set_buckets_for_metric(
-            Matcher::Full(REQUEST_DURATION_SECONDS.to_owned()),
-            &REQUEST_DURATION_BUCKETS,
-        )
-        .map_err(|e| TelemetryError::Metrics(e.to_string()))?;
-    let handle = match builder.install_recorder() {
+    let handle = match prometheus_builder()?.install_recorder() {
         Ok(h) => h,
         Err(e) => {
             if let Some(existing) = PROMETHEUS_HANDLE.get() {
@@ -156,6 +161,25 @@ pub fn init(settings: &TelemetrySettings) -> Result<(), TelemetryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_duration_is_rendered_as_a_bucketed_histogram() -> Result<(), TelemetryError> {
+        let recorder = prometheus_builder()?.build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            metrics::histogram!(REQUEST_DURATION_SECONDS, "method" => "GET", "route" => "/x")
+                .record(0.2);
+        });
+        let scrape = handle.render();
+        for le in ["0.005", "0.25", "10", "+Inf"] {
+            let bucket = format!(
+                "{REQUEST_DURATION_SECONDS}_bucket{{method=\"GET\",route=\"/x\",le=\"{le}\"}}"
+            );
+            assert!(scrape.contains(&bucket), "missing {bucket} in:\n{scrape}");
+        }
+        assert!(!scrape.contains("quantile="), "{scrape}");
+        Ok(())
+    }
 
     #[test]
     fn invalid_filter_directive_is_reported() {

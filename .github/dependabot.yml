@@ -5,6 +5,10 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # The exporter implements the `metrics` recorder trait: bumping either alone links two
+      # `metrics` versions and the macros record into a recorder nobody scrapes.
+      metrics:
+        patterns: ["metrics", "metrics-*"]
       cargo-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: cargo
@@ -12,6 +16,10 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # The exporter implements the `metrics` recorder trait: bumping either alone links two
+      # `metrics` versions and the macros record into a recorder nobody scrapes.
+      metrics:
+        patterns: ["metrics", "metrics-*"]
       fuzz-minor-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
