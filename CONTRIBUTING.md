@@ -79,7 +79,7 @@ When modifying or adding database queries:
 
 ## 4. Local Development & Verification Workflow
 
-Before submitting a Pull Request, run the full verification gate locally. `make check` runs steps 1, 2, 3 and 5 below plus the rustdoc gate (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`); `make audit` runs step 4, `make msrv` verifies the declared minimum Rust version (1.94) `make test-real` runs the entire suite, including the real PostgreSQL/Redis tests that a plain `cargo test` skips, against throwaway Docker containers (no setup), and `make test-db` runs only the real-PostgreSQL tests against a database you provide (set `KORGAN_TEST_DATABASE_URL`, see `tests/real_db.rs`):
+Before submitting a Pull Request, run the full verification gate locally. `make check` runs steps 1, 2, 3 and 5 below plus the rustdoc gate (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`); `make audit` runs step 4, `make msrv` verifies the declared minimum Rust version (1.94), `make test-real` runs the entire suite, including the real PostgreSQL/Redis tests that a plain `cargo test` skips, against throwaway Docker containers (no setup), and `make test-db` runs only the real-PostgreSQL tests against a database you provide (set `KORGAN_TEST_DATABASE_URL`, see `tests/real_db.rs`):
 
 ```bash
 # 1. Check code formatting
@@ -91,8 +91,9 @@ SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings
 # 3. Run all unit, integration, and E2E tests
 SQLX_OFFLINE=true cargo test
 
-# 4. Verify dependency security advisories
-cargo audit
+# 4. Verify dependency security advisories (both lockfiles, warnings denied)
+cargo audit --deny warnings
+cargo audit --deny warnings --file fuzz/Cargo.lock
 
 # 5. Verify Hexagonal Architecture boundaries and the zero-panic rule
 python3 scripts/check_boundaries.py

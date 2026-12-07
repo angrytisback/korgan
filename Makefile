@@ -49,8 +49,9 @@ doc: ## Build rustdoc with warnings as errors
 boundaries: ## Hexagonal boundaries and zero-panic check
 	python3 scripts/check_boundaries.py
 
-audit: ## Advisory scan of Cargo.lock (needs cargo-audit)
-	cargo audit
+audit: ## Advisory scan of both lockfiles, warnings denied as in CI (needs cargo-audit)
+	cargo audit --deny warnings
+	cargo audit --deny warnings --file fuzz/Cargo.lock
 
 msrv: ## Check against the declared rust-version (needs that toolchain installed)
 	cargo +$(MSRV) check --locked --all-targets
