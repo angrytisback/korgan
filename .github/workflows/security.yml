@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-audit
 
@@ -38,8 +38,12 @@ jobs:
         # RUSTSEC-2026-0543: chrono "unmaintained" (justification in deny.toml).
         run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543
 
+      - name: Scan fuzz/Cargo.lock for CVEs and yanked crates
+        # The fuzz workspace has its own lockfile; run from the root so .cargo/audit.toml applies.
+        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0543 --file fuzz/Cargo.lock
+
       - name: Check supply-chain bans, licenses, and advisories
-        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
 
@@ -80,7 +84,7 @@ jobs:
           persist-credentials: false
 
       - name: Install zizmor
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: zizmor
 
