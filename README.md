@@ -13,21 +13,21 @@
 
 ---
 
-Korgan is a high-performance, self-hosted Identity and Access Management (IAM) engine. It ships as a single static binary (< 15 MB) in a `distroless` OCI image, with zero garbage collection and predictable sub-millisecond latency.
+Korgan is a high-performance, self-hosted Identity and Access Management (IAM) engine. It ships as a single binary (about 18 MB) in a `distroless` OCI image, with zero garbage collection and predictable sub-millisecond latency.
 
 ## Why Korgan?
 
 | | **Korgan** | **Keycloak** | **Authentik** |
 |---|---|---|---|
-| **Memory Footprint** | **< 20 MB** | 1 GB+ | 500 MB+ |
+| **Memory Footprint** | **~19 MB idle RSS** | 1 GB+ | 500 MB+ |
 | **Language** | **Rust** | Java | Python (Django) |
 | **Cold Start** | **Instant** | Slow (JVM warm-up, 10s+) | Moderate |
 | **Latency Profile** | **Predictable, sub-millisecond (no GC)** | GC pauses | Interpreter overhead |
-| **Deployment Artifact** | **Single static binary (< 15 MB), distroless** | Large JVM image | Multi-container (server + worker) |
+| **Deployment Artifact** | **Single binary (~18 MB), distroless** | Large JVM image | Multi-container (server + worker) |
 | **Default Security Posture** | **Hardened by default (EdDSA, replay detection, Argon2id guard, memory hardening)** | Configurable, requires tuning | Configurable, requires tuning |
 | **Dependencies** | PostgreSQL, Redis | PostgreSQL | PostgreSQL, Redis |
 
-> Figures are indicative of typical idle deployments and may vary with configuration and workload.
+> Korgan figures were measured on `v0.26.3` (x86_64 Linux release build, stripped): binary 18.3 MB; 19 MB RSS idle against PostgreSQL 17 and Valkey 8, peaking at 29 MB during startup migrations. Each concurrent Argon2id hash adds its configured memory cost (19 MiB by default, at most `argon2_max_concurrency` at once), so RSS under login load is higher. Figures for other products are indicative of typical idle deployments and vary with configuration and workload.
 
 ## Core Features
 
@@ -63,7 +63,7 @@ services:
       - "8080:8080"
     environment:
       DATABASE_URL: postgres://korgan:change-me@postgres:5432/korgan
-      REDIS_URL: redis://redis:6379
+      REDIS_URL: redis://valkey:6379
       KORGAN__SERVER__HOST: 0.0.0.0
       KORGAN__SERVER__PORT: 8080
       KORGAN__SERVER__ENVIRONMENT: development
@@ -73,8 +73,8 @@ services:
       KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM: ${KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM}
       KORGAN__CRYPTO__AES_MASTER_KEY: ${KORGAN__CRYPTO__AES_MASTER_KEY}
       MAIL_PROVIDER: smtp
-      MAIL_HOST: mailpit
-      MAIL_PORT: 1025
+      KORGAN__MAIL__SMTP__HOST: mailpit
+      KORGAN__MAIL__SMTP__PORT: 1025
     depends_on:
       postgres:
         condition: service_healthy
@@ -121,7 +121,7 @@ Prebuilt static `musl` binaries, CycloneDX SBOMs (`.cdx.json`), and `SHA256SUMS`
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify korgan-v0.26.1-x86_64-unknown-linux-musl.tar.gz --repo angrytisback/korgan
+gh attestation verify korgan-v0.26.3-x86_64-unknown-linux-musl.tar.gz --repo angrytisback/korgan
 ```
 
 ---
@@ -165,7 +165,7 @@ Existing identity solutions (Keycloak, Ory Kratos, Zitadel, Auth0, Supabase Auth
 | Architectural Capability | Korgan | Keycloak / Ory Kratos / Zitadel / Auth0 / Supabase | Technical Vulnerability in Alternative Approaches |
 | :--- | :--- | :--- | :--- |
 | 1. Atomic CTE State Machine vs Distributed TOCTOU | Single-roundtrip atomic CTE CAS for token rotation. A single atomic PostgreSQL statement flips is_replaced from false to true and conditionally inserts the successor session row. | Multi-step read-modify-write patterns, ORM transaction locks, or distributed network locks across separate services. | Network jitter or concurrent rotation requests cause Time-of-Check to Time-of-Use (TOCTOU) races, resulting in stale reads, double-rotation bypasses, or false-positive family revocation storms. |
-| 2. Hardware-Enforced Cryptographic Hash-Chained Audit Trails | PostgreSQL trigger-level tamper protection preventing log alteration even by database superusers, combined with SHA-256 chain verification. Writes are serialized via pg_advisory_xact_lock. | Application-level logging tables or external forwarders without cryptographic linking or database-level immutability triggers. | An attacker gaining database superuser access or SQL injection can alter, truncate, or rewrite historical access logs without detection. |
+| 2. Tamper-Evident Hash-Chained Audit Trails | PostgreSQL triggers reject UPDATE, DELETE and TRUNCATE on audit_logs, and every entry is SHA-256 chained to its predecessor so `korgan audit verify` detects any edited, removed or reordered row. Writes are serialized via pg_advisory_xact_lock. The chain is unkeyed: a database superuser can bypass the triggers and recompute it, so anchor the latest entry_hash outside the database (e.g. in an external log or WORM store) when that threat is in scope. | Application-level logging tables or external forwarders without cryptographic linking or database-level immutability triggers. | SQL injection or a compromised application role can alter, truncate, or rewrite historical access logs without detection. |
 | 3. True Dual-Mode Client Isolation | Hard boundary separating __Host- strict cookie semantics from mobile/CLI bearer tokens with ambiguous delivery rejection (RFC 9457 HTTP 422). | Mixed cookie and header parsing, generic token extractors, or fallback heuristical handling. | Ambiguous token injection vectors allow CSRF exploitation, token confusion attacks, or leaking browser tokens into mobile header contexts. |
 | 4. Sub-Millisecond In-Memory Ed25519 Local Verification | Eliminating introspect network roundtrips with background-cached JWKS and strict fail-closed Redis session blacklist gating. | Centralized OAuth2 /introspect RPC endpoints or shared central database lookups on every request. | High-frequency API calls degrade rapidly due to database connection saturation and introspect latency under high concurrency. |
 | 5. Zero-Allocation Ephemeral WebSocket/WebRTC Handshake Tickets | Preventing token leakage in URL query parameters with single-use Redis GETDEL semantics (15-second TTL). | Passing raw JWT access tokens in WebSocket connection URL query strings (?token=...). | URL tokens are persistently recorded in reverse proxy access logs (Nginx/Cloudflare), browser histories, and edge proxy telemetry. |
@@ -184,7 +184,7 @@ Korgan is engineered to comply with modern IETF standards and federal security g
 | RFC 8176 | Token Authentication | ports::services::AccessTokenClaims | Authentication Method References (AMR): Access tokens explicitly declare the exact authentication vectors utilized during session creation (e.g. ["pwd"], ["pwd", "mfa"], ["passkey"]). Downstream services enforce granular authorization based on authentication strength. |
 | RFC 7519 / OIDC Core | Token Claims | ports::services::AccessTokenClaims | Immutable auth_time Enforcement: The initial authentication timestamp is preserved across subsequent refresh token rotations within the token family, enabling downstream microservices to demand step-up re-authentication for privileged operations. |
 | RFC 6238 | Multi-Factor Auth | adapters::outbound::crypto::totp, use_cases::mfa | Time-Based One-Time Passwords (TOTP): HMAC-SHA1 algorithm, 30-second time step, +/-1 step clock-drift tolerance with atomic Redis replay locks (SET ... EX 120 NX). TOTP secrets are encrypted at rest with AES-256-GCM using UserId as Associated Authenticated Data (AAD). |
-| RFC 6265bis | Cookie Security | adapters::inbound::http::handlers::auth | Strict Host-Prefixed Cookies: Web clients receive refresh tokens bound to __Host-refresh_token (Secure, HttpOnly, SameSite=Strict, Path=/, omitted Domain attribute) to thwart subdomain hijacking and CSRF vectors. |
+| RFC 6265bis | Cookie Security | adapters::inbound::http::handlers::auth | Strict Host-Prefixed Cookies: Web clients receive access and refresh tokens bound to `__Host-access_token` and `__Host-refresh_token` (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`, omitted `Domain` attribute) to thwart subdomain hijacking and CSRF vectors. |
 | RFC 9457 | Error Semantics | adapters::inbound::http::error | Problem Details for HTTP APIs: Uniform machine-readable error responses with Content-Type: application/problem+json providing URI error classification, contextual error codes, instance UUIDs, and field-specific validation failures. |
 | FIDO2 WebAuthn L3 | Passwordless Auth | adapters::outbound::crypto::passkey, use_cases::passkeys | FIDO2 / WebAuthn Level 3: Resident and discoverable credentials supporting usernameless biometric login and physical YubiKey signature counter (sign_count) clone detection with CTAP2 rollback checks. |
 | NIST SP 800-63B | Credential Management | domain::value_objects::password, adapters::outbound::hibp | Digital Identity Guidelines: Enforces 8 to 128 character passphrases, Unicode NFC normalization, zero arbitrary composition rules, HIBP k-Anonymity checks, and password history depth checks. |
@@ -253,28 +253,28 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 | GET /api/v1/auth/oauth/{provider}/callback | Anonymous | HTTP Query (Dual-Mode) | 200 OK | Validates state, exchanges provider code, links account, and issues tokens (Google/GitHub). |
 | POST /api/v1/auth/oauth/{provider}/callback | Anonymous | HTTP Form (`form_post`, Dual-Mode) | 200 OK | Apple Sign-In `form_post` callback: validates state, verifies Apple ID token, and issues tokens. |
 | POST /api/v1/auth/passkeys/register/start | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Initiates WebAuthn registration ceremony. Requires step-up authentication. |
-| POST /api/v1/auth/passkeys/register/finish | AuthUser | Dual-Mode + JSON Body | 201 Created | Verifies authenticator attestation, stores credential ID, and records sign_count. |
+| POST /api/v1/auth/passkeys/register/finish | StepUpUser | Dual-Mode + JSON Body | 201 Created | Verifies authenticator attestation, stores credential ID, and records sign_count. Requires step-up authentication. |
 | POST /api/v1/auth/passkeys/login/start | Anonymous | HTTP POST | 200 OK | Initiates discoverable (usernameless) WebAuthn authentication ceremony. |
 | POST /api/v1/auth/passkeys/login/finish | Anonymous | JSON Body (Dual-Mode) | 200 OK | Verifies assertion signature, validates sign_count progression, and issues tokens. |
 | POST /api/v1/password/forgot | Anonymous | JSON Body | 200 OK | Dispatches password reset token via email with constant-time response latency. |
 | POST /api/v1/password/reset | Anonymous | JSON Body | 200 OK | Consumes reset token, enforces password history rules, and revokes all sessions. |
 | POST /api/v1/password/change | StepUpUser | Dual-Mode + JSON Body | 200 OK | Changes password, enforces history depth, and updates auth_time. Requires step-up. |
-| POST /api/v1/mfa/setup | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Generates 160-bit TOTP secret, encrypts with AES-256-GCM, and returns SVG QR code. |
-| POST /api/v1/mfa/enable | AuthUser | Dual-Mode + JSON Body | 200 OK | Verifies first TOTP code and returns 10 single-use emergency backup codes. |
-| POST /api/v1/mfa/disable | StepUpUser | Dual-Mode + JSON Body | 200 OK | Disables MFA and purges backup codes after validating password. Requires step-up. |
+| POST /api/v1/mfa/setup | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Generates 160-bit TOTP secret, encrypts with AES-256-GCM, and returns SVG QR code. Requires step-up authentication. |
+| POST /api/v1/mfa/enable | StepUpUser | Dual-Mode + JSON Body | 200 OK | Verifies first TOTP code and returns 10 single-use emergency backup codes. Requires step-up authentication. |
+| POST /api/v1/mfa/disable | StepUpUser | Dual-Mode + JSON Body | 200 OK | Disables MFA and purges backup codes after validating password (or a TOTP code for passwordless accounts). Requires step-up. |
 | GET /api/v1/sessions | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Lists active sessions belonging to the caller with client metadata. |
 | DELETE /api/v1/sessions | StepUpUser | Dual-Mode (Cookie/Body) | 204 No Content | Revokes all sessions belonging to caller and blacklists them in Redis. Requires step-up. |
 | DELETE /api/v1/sessions/{id} | AuthUser | Dual-Mode (Cookie/Body) | 204 No Content | Revokes specific session identifier owned by caller. |
 | GET /api/v1/users/me | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Returns authenticated caller's profile. |
 | PATCH /api/v1/users/me | AuthUser | Dual-Mode + JSON Body | 200 OK | Updates user profile attributes (e.g. username) subject to validation. |
 | DELETE /api/v1/users/me | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Schedules KVKK/GDPR account deletion with grace period and revokes active sessions. |
-| POST /api/v1/users/me/deletion/cancel | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Cancels a pending account deletion within the grace period. |
+| POST /api/v1/users/me/deletion/cancel | PendingDeletionAuthUser | Dual-Mode (Cookie/Body) | 200 OK | Cancels a pending account deletion within the grace period. |
 | GET /api/v1/users/me/export | StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Exports caller's personal data bundle (KVKK/GDPR portability). |
 | GET /api/v1/users/me/passkeys | AuthUser | Dual-Mode (Cookie/Body) | 200 OK | Lists registered WebAuthn credentials for caller with metadata. |
-| DELETE /api/v1/users/me/passkeys/{id} | AuthUser | Dual-Mode (Cookie/Body) | 204 No Content | Deletes specific registered passkey credential by UUID. |
+| DELETE /api/v1/users/me/passkeys/{id} | StepUpUser | Dual-Mode (Cookie/Body) | 204 No Content | Deletes specific registered passkey credential by UUID. Requires step-up authentication. |
 | GET /api/v1/admin/users | AdminUser | Dual-Mode (Cookie/Body) | 200 OK | Paginated user management table with query filtering by status, email, username. |
-| POST /api/v1/admin/users/{id}/ban | AdminUser | Dual-Mode + JSON Body | 200 OK | Suspends user, revokes all sessions, and publishes Redis revocation event. |
-| POST /api/v1/admin/users/{id}/unban | AdminUser | Dual-Mode (Cookie/Body) | 200 OK | Restores suspended user account to active status. |
+| POST /api/v1/admin/users/{id}/ban | AdminUser + StepUpUser | Dual-Mode + JSON Body | 200 OK | Suspends user, revokes all sessions, and publishes Redis revocation event. Requires step-up authentication. |
+| POST /api/v1/admin/users/{id}/unban | AdminUser + StepUpUser | Dual-Mode (Cookie/Body) | 200 OK | Restores suspended user account to active status. Requires step-up authentication. |
 
 --------------------------------------------------------------------------------
 
@@ -293,10 +293,9 @@ Traverses the full audit log table in PostgreSQL, recomputes SHA-256 hashes acro
 ```bash
 cargo run --release -- audit verify
 ```
-Example Output:
-```
-Verifying audit log chain integrity...
-Verified 1,420 entries. Chain integrity 100% valid.
+Example output (exit code `0` when the chain is valid; on a broken chain it prints `Audit log cryptographic chain is CORRUPTED! Tampered entry ID: <id>, reason: <reason>` to stderr and exits non-zero):
+```text
+Audit log cryptographic chain is valid. Total verified records: 1420.
 ```
 
 ### 3. Administrative User Unlock
@@ -325,13 +324,15 @@ All CI/CD checks pass locally with zero warnings and zero errors under strict de
 | Code Formatting | cargo fmt --all -- --check | Asserts compliance with standard Rust formatting | Clean (0 diff) |
 | Static Analysis & Lints | SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings | Denies all warnings, clippy panics, and unwrap/expect calls | Clean (0 warnings, 0 errors) |
 | Dependency Vulnerability Audit | cargo audit --deny warnings (also with --file fuzz/Cargo.lock) | Scans both lockfiles against the RustSec Advisory Database | Clean (0 vulnerabilities across 499 + 509 crates) |
-| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 482 passed, 0 failed (plus 25 real-PostgreSQL and 6 real-Redis tests run by `make test-real`) |
+| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 482 passed, 0 failed (plus 28 real-PostgreSQL and 6 real-Redis tests run by `make test-real`) |
 
 --------------------------------------------------------------------------------
 
 ## 9. Documentation
 
 - [Architecture & Cryptographic Data Flow](ARCHITECTURE.md)
+- [Project Overview, Flows & Invariants](docs/PROJECT_OVERVIEW.md)
+- [Codebase Map & Living Reference](docs/CODEBASE_MAP.md)
 - [Vision & Industry Standards](docs/VISION.md)
 - [Coding Standards & Anti-Patterns](docs/CODING_STANDARDS.md)
 - [Integration Guide](docs/INTEGRATION_GUIDE.md)

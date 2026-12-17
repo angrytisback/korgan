@@ -9,7 +9,7 @@ Korgan is engineered as a standalone, high-throughput Identity and Access Manage
 Korgan supports two primary production deployment models without code changes:
 
 ### A. Single-Node Self-Hosted (Standalone / Edge)
-* **Topology:** Single Korgan `distroless` container (`< 15 MB` static binary) paired with local PostgreSQL 16+ and Redis 7+ instances behind a TLS-terminating reverse proxy (Nginx / Caddy / Cloudflare Tunnel).
+* **Topology:** Single Korgan `distroless` container (~18 MB binary) paired with local PostgreSQL 16+ and Redis 7+ instances behind a TLS-terminating reverse proxy (Nginx / Caddy / Cloudflare Tunnel).
 * **Characteristics:** Sub-20MB idle RAM footprint, instant cold start, embedded SQLx database migrations executed automatically at boot.
 
 ### B. High-Availability Distributed Cluster (Enterprise / Multi-Service)
