@@ -1703,3 +1703,85 @@ async fn legacy_entries_with_tied_timestamps_verify_and_extend_correctly() -> Te
 
     db.drop_db().await
 }
+
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn sec_krg_sec_21_passkey_update_credential_state_no_uow_deadlock() -> TestResult {
+    use chrono::Utc;
+    use korgan::adapters::outbound::postgres::{
+        PostgresPasskeyRepository, PostgresUnitOfWork, PostgresUserRepository,
+    };
+    use korgan::application::unit_of_work::UnitOfWork;
+    use korgan::domain::entities::{Passkey, User};
+    use korgan::domain::value_objects::{EmailAddress, PasskeyId};
+    use korgan::ports::PortError;
+    use korgan::ports::repositories::{PasskeyRepository, UserRepository};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let passkeys = Arc::new(PostgresPasskeyRepository::new(db.pool.clone()));
+    let uow = PostgresUnitOfWork::new(db.pool.clone());
+
+    let user = User::new(EmailAddress::parse("sec21@example.com")?, None, None);
+    users.create(&user).await?;
+
+    let passkey_id = PasskeyId::new();
+    let initial_json = serde_json::json!({ "cred": { "counter": 5 } });
+    let pk = Passkey {
+        id: passkey_id,
+        user_id: user.id,
+        credential_id: vec![1, 2, 3, 4],
+        passkey_json: initial_json,
+        name: "Test Key".to_string(),
+        last_used_at: None,
+        created_at: Utc::now(),
+    };
+    passkeys.save(&pk).await?;
+
+    // 1. Missing passkey inside PostgresUnitOfWork::run must return NotFound, not deadlock.
+    let missing_id = PasskeyId::new();
+    let passkeys_c1 = Arc::clone(&passkeys);
+    let res_missing = tokio::time::timeout(
+        Duration::from_secs(3),
+        uow.run(Box::pin(async move {
+            let res = passkeys_c1
+                .update_credential_state(
+                    &missing_id,
+                    &serde_json::json!({ "cred": { "counter": 1 } }),
+                    Utc::now(),
+                )
+                .await;
+            assert!(matches!(res, Err(PortError::NotFound { .. })));
+            Ok(())
+        })),
+    )
+    .await
+    .map_err(|_| "DEADLOCK: update_credential_state(missing) timed out inside UnitOfWork")?;
+    res_missing?;
+
+    // 2. Stale/replayed counter inside PostgresUnitOfWork::run must return Conflict, not deadlock.
+    let passkeys_c2 = Arc::clone(&passkeys);
+    let res_replay = tokio::time::timeout(
+        Duration::from_secs(3),
+        uow.run(Box::pin(async move {
+            let res = passkeys_c2
+                .update_credential_state(
+                    &passkey_id,
+                    &serde_json::json!({ "cred": { "counter": 5 } }),
+                    Utc::now(),
+                )
+                .await;
+            assert!(matches!(res, Err(PortError::Conflict { .. })));
+            Ok(())
+        })),
+    )
+    .await
+    .map_err(|_| "DEADLOCK: update_credential_state(replay) timed out inside UnitOfWork")?;
+    res_replay?;
+
+    db.drop_db().await
+}

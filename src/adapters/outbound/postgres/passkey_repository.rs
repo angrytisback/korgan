@@ -202,6 +202,9 @@ impl PasskeyRepository for PostgresPasskeyRepository {
         .execute(&mut *conn)
         .await
         .map_err(|e| map_sqlx_error(e, "update passkey credential state"))?;
+        // Release the `AMBIENT_TX` mutex guard before calling `self.find_by_id`
+        // so `UnitOfWork::run` does not deadlock on re-acquiring the task-local tx.
+        drop(conn);
 
         if result.rows_affected() == 0 {
             if self.find_by_id(id).await?.is_none() {
