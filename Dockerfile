@@ -3,8 +3,8 @@
 # ==============================================================================
 # STAGE 1: Builder (Alpine Linux, static musl target matching TARGETARCH)
 # ==============================================================================
-# Base images are pinned by digest for reproducible, tamper-evident builds; Dependabot
-# (docker ecosystem) proposes digest bumps. The tag is kept for readability only.
+# Base images are pinned by digest for reproducible, tamper-evident builds; refresh the
+# digest by hand when updating the toolchain image. The tag is kept for readability only.
 FROM rust:alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
 
 # Install build dependencies required for native C/C++ compilation (ring, aws-lc-sys, openssl).

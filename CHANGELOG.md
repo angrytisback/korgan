@@ -40,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Internal: the binary entry point and the retention GC purge are split into smaller functions
   without behaviour changes.
 
+### Removed
+- The Dependabot configuration. Dependency, GitHub Actions and base-image updates are applied by
+  hand; the weekly security workflow still audits both lockfiles with `cargo-audit` and runs
+  `cargo-deny`.
+
 ### Fixed
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
@@ -49,8 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `serde_json` 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, which failed the scheduled
   dependency audit. `http` 1.6.0 and `lettre` 0.11.25 are updated alongside.
 - `metrics` 0.25 and `metrics-exporter-prometheus` 0.19 are upgraded together (the exporter
-  implements the `metrics` recorder trait, so bumping one alone splits the recorder), and Dependabot
-  now proposes them as one group. A test pins the bucketed request-duration histogram.
+  implements the `metrics` recorder trait, so bumping one alone splits the recorder). A test pins
+  the bucketed request-duration histogram.
 - The security workflow also audits `fuzz/Cargo.lock`, and `make audit` denies warnings as CI does.
 - CI actions (`taiki-e/install-action` 2.90.13, `cargo-deny-action` 2.1.5) and the `rust:alpine`
   builder image are pinned to their current digests; `deny.toml` no longer allows the unused
