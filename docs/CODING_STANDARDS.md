@@ -22,7 +22,7 @@ The codebase is divided into four concentric layers with strictly inward depende
    - **Inbound:** Axum routers, extractors, middleware, OpenAPI (`utoipa`) annotations.
    - **Outbound:** PostgreSQL (`sqlx`), Redis (`deadpool-redis`), cryptographic primitives, OAuth2 providers, SMTP/Resend/Console mail adapters, and the HIBP client.
 
-Architectural boundaries and zero-panic rules are enforced automatically by `python3 scripts/check_boundaries.py`.
+Hexagonal boundary checks (`src/domain/`, `src/application/`, `src/ports/`) and zero-panic / unannotated direct indexing checks (`src/`) are enforced automatically by `python3 scripts/check_boundaries.py`.
 
 ---
 
@@ -60,10 +60,10 @@ Architectural boundaries and zero-panic rules are enforced automatically by `pyt
 ## 5. Forbidden Anti-Patterns
 
 ### Rust & Runtime
-- **No `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, or `unimplemented!()`** in production code (`src/`). Propagate typed errors via `?` and use safe accessors (`.first()`, `.get()`) instead of direct slice indexing.
+- **No `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, or `unimplemented!()`** in production code (`src/`). Propagate typed errors via `?` and use safe accessors (`.first()`, `.get()`) instead of direct slice indexing; any unavoidable indexing in `src/` requires an inline `// index-ok: <reason>` comment.
 - **No Blocking Calls on Async Threads:** Never run Argon2id, synchronous file I/O, or blocking crypto directly in an `async fn` without `tokio::task::spawn_blocking`.
 - **No Unjustified `unsafe`:** Keep `unsafe` forbidden across domain, application, and adapter code; isolate OS-level process hardening syscalls in `src/security.rs` with explicit `// SAFETY:` comments.
-- **No Infrastructure Imports in Business Logic:** `src/domain/` and `src/application/` must never import `axum`, `http`, `sqlx`, or `redis`.
+- **No Infrastructure Imports in Business Logic or Ports:** `src/domain/`, `src/application/`, and `src/ports/` must never import `axum`, `http::`, `sqlx`, `redis`, `deadpool_redis`, `reqwest`, `lettre`, or `tower`.
 
 ### Authentication & Security
 - **No Stateless-Only Refresh Tokens:** Refresh tokens must be opaque, stateful, and backed by `sessions` for instant revocation and reuse detection.

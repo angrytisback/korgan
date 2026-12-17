@@ -8,18 +8,18 @@ This document outlines the production deployment hardening, telemetry isolation,
 
 The production reverse proxy configuration is located at `config/nginx/korgan.conf`.
 
-### 1.1 Cloudflare Real IP Restoration & Perimeter Security
-- **Cloudflare Edge Validation**: The proxy trusts only Cloudflare IPv4 and IPv6 CIDR blocks, as well as designated internal networks.
-- **Header Parsing**: `real_ip_header CF-Connecting-IP;` and `real_ip_recursive on;` ensure `$remote_addr` correctly reflects the genuine client IP address for rate limiting and audit logging.
+### 1.1 Real IP Restoration & Perimeter Security
+- **Cloudflare & Internal Proxy Validation**: The proxy trusts Cloudflare IPv4 CIDR blocks as well as designated RFC 1918 / localhost networks (`set_real_ip_from`).
+- **Header Parsing**: `config/nginx/korgan.conf` uses `real_ip_header X-Forwarded-For;` and `real_ip_recursive on;` so `$remote_addr` reflects the genuine client IP address for rate limiting and audit logging (switch to `CF-Connecting-IP` if sitting directly behind Cloudflare edge).
 
-### 1.2 Strict TLS 1.3 & Zero-Trust Security Headers
-- **TLS 1.3 Exclusive**: `ssl_protocols TLSv1.3; ssl_prefer_server_ciphers off;` disables legacy TLS versions (TLS 1.0, 1.1, 1.2) and avoids cipher downgrade attacks.
+### 1.2 Hardened TLS & Zero-Trust Security Headers
+- **Modern TLS**: `ssl_protocols TLSv1.3 TLSv1.2; ssl_prefer_server_ciphers on;` restricts connections to strong AEAD cipher suites (`ECDHE-ECDSA-AES256-GCM-SHA384`, `ECDHE-RSA-AES256-GCM-SHA384`, `ECDHE-ECDSA-CHACHA20-POLY1305`) and disables legacy TLS 1.0/1.1.
 - **HSTS with Preload**: `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload` enforces 2-year HTTPS pin.
 - **Zero-Trust Headers**: Enforces strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and restrictive `Permissions-Policy`.
 
 ### 1.3 Adaptive Rate Limiting
-- **Authentication Limiting**: Keyed by client IP (`$binary_remote_addr`) with a limit of 10 requests/minute (burst 5, `nodelay`) on `/api/v1/auth/login`, `/api/v1/auth/register`, and `/api/v1/auth/ws-ticket`.
-- **API Limiting**: 100 requests/minute for general API endpoints.
+- **Authentication Limiting (`korgan_auth_limit`)**: Keyed by client IP (`$binary_remote_addr`) at `5r/s` (`burst=10 nodelay`) on `/api/v1/auth/(login|register|password/reset|mfa/verify|ws-ticket)`.
+- **API Limiting (`korgan_ip_limit`)**: `20r/s` (`burst=30 nodelay`) for general API endpoints.
 
 ### 1.4 Prometheus Telemetry & Gateway Isolation
 - **`/metrics` Route**: Bound to Prometheus scrape format. External access is forbidden (`deny all;`). Only trusted internal networks (`127.0.0.1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) are permitted.
@@ -202,7 +202,7 @@ Audit events are written to the durable `audit_outbox` table (a single lock-free
 Audit entries that describe a PostgreSQL change (registration, login session, password/MFA/session/ban changes, passkeys, ...) are written in the **same SQL transaction** as that change (`docs/adr/0009-unit-of-work-and-atomic-audit.md`): either both are committed or neither is, and if the audit entry cannot be written the change is rolled back. Events with no database change (rate-limited or unknown-user logins, Redis-only flows) are queued independently. Measurements are in `docs/LOAD_TESTING.md`.
 
 ### Per-endpoint rate limits
-In addition to the global budget, `POST /auth/register`, `POST /password/forgot`, `POST /password/reset`, `POST /password/change` and `POST /auth/mfa/verify` have their own per-client buckets (`rate_limit.register_max_requests`, `forgot_password_max_requests`, `mfa_max_requests`, `password_change_max_requests`, `password_reset_max_requests`; defaults 5 / 5 / 10 / 10 / 10 per `window_secs`); login is limited by `login_max_requests`. Exceeding a budget returns `429` with `Retry-After`; a Redis failure returns `503` (fail-closed). Behind a reverse proxy set `rate_limit.trust_proxy_headers = true`, otherwise every client shares one bucket.
+In addition to the global budget, `POST /auth/register`, `POST /password/forgot`, `POST /password/reset`, `POST /password/change`, `POST /auth/mfa/verify`, `POST /mfa/enable`, and `POST /mfa/disable` have their own per-client buckets (`rate_limit.register_max_requests`, `forgot_password_max_requests`, `password_reset_max_requests`, `password_change_max_requests`, and `mfa_max_requests` shared across the three MFA routes; defaults 5 / 5 / 10 / 10 / 10 per `window_secs`); login is limited by `login_max_requests` inside `LoginUseCase`. Exceeding a budget returns `429` with `Retry-After`; a Redis failure returns `503` (fail-closed). Behind a reverse proxy set `rate_limit.trust_proxy_headers = true` **and** configure a non-empty `server.trusted_proxy_cidrs` (startup fails validation if `trusted_proxy_cidrs` is empty while `trust_proxy_headers` or `trusted_proxy_header` is set), otherwise forwarded headers are ignored or rejected.
 
 ### Health probes and metrics
 - `/health`, `/health/live`, `/health/ready` and `/metrics` bypass the Redis rate limiter. Liveness therefore stays `200` during a Redis outage; readiness returns `503` when PostgreSQL or Redis is unreachable.

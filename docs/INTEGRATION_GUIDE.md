@@ -41,9 +41,9 @@ Korgan supports three distinct client consumption paradigms:
 ### 2.1 The `X-Client-Type: web` Contract
 When the client passes the `X-Client-Type: web` request header (or lowercase/uppercase equivalents):
 - Korgan issues tokens as `Set-Cookie` response headers:
-  - `access_token`: Short-lived (15 minutes), `Path=/; Secure; HttpOnly; SameSite=Strict`.
-  - `__Host-refresh_token`: Long-lived (30 days), `Path=/; Secure; HttpOnly; SameSite=Strict`.
-- The JSON response payload will also contain token values for backwards compatibility, but web applications **must rely exclusively on cookies** to prevent XSS-based token theft.
+  - `__Host-access_token`: Short-lived (default 15 minutes), `Path=/; Secure; HttpOnly; SameSite=Strict` (no `Domain` attribute).
+  - `__Host-refresh_token`: Long-lived (default 30 days), `Path=/; Secure; HttpOnly; SameSite=Strict` (no `Domain` attribute).
+- In `web` (or `cookie_only`) mode, `access_token` and `refresh_token` are intentionally **omitted** from the JSON response payload so web applications rely exclusively on `HttpOnly` cookies to prevent XSS-based token theft.
 
 ### 2.2 Primary Login Flow
 ```http
@@ -61,7 +61,7 @@ X-Client-Type: web
 **Response (`200 OK`):**
 ```http
 HTTP/1.1 200 OK
-Set-Cookie: access_token=eyJhbGciOiJFZERTQSI...; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900
+Set-Cookie: __Host-access_token=eyJhbGciOiJFZERTQSI...; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900
 Set-Cookie: __Host-refresh_token=0192a8f0...; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000
 Content-Type: application/json
 
@@ -213,12 +213,13 @@ const ws = new WebSocket(`wss://gateway.example.com/ws?ticket=${ticketData.ticke
 ```
 
 ### 4.3 Step 3: Verify Ticket (Gateway -> Korgan)
-Your internal gateway (Node.js, Go, Rust, Python) verifies the ticket immediately:
+Your internal gateway (Node.js, Go, Rust, Python) verifies the ticket immediately (sending `X-Gateway-Secret`, which is mandatory when `auth.ws_gateway_secret` is configured in production):
 
 ```http
 POST /api/v1/auth/ws-ticket/verify HTTP/1.1
 Host: auth.internal:8080
 Content-Type: application/json
+X-Gateway-Secret: <YOUR_GATEWAY_SECRET>
 
 {
   "ticket": "8f3b9a102c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f"
@@ -247,14 +248,14 @@ Downstream services in your microservice mesh can verify Korgan JWT access token
 
 `GET /.well-known/jwks.json`
 
-### Example JWKS Output:
+### Example JWKS Output (default `kid` is `"korgan-key-1"`, configurable via `KORGAN__CRYPTO__ED25519_KEY_ID`):
 ```json
 {
   "keys": [
     {
       "kty": "OKP",
       "crv": "Ed25519",
-      "kid": "korgan-2026-v1",
+      "kid": "korgan-key-1",
       "x": "IFSBy32VLsvjiPTGXm9ph2VZP5r6FjDhPLO303Qtn3M",
       "use": "sig",
       "alg": "EdDSA"

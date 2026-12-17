@@ -7,12 +7,12 @@ Exhaustive diagnostic and failure-resolution guide for **Korgan (`korgan`)**. Th
 ## Index of Operational Incidents
 
 1. [422 Unprocessable Entity (`VALIDATION_FAILED`): Ambiguous Refresh Token Injection](#1-422-unprocessable-entity-ambiguous-refresh-token-injection)
-2. [403 Forbidden (`AUTH_FORBIDDEN` / `AUTH_STEP_UP_REQUIRED`): Step-Up Authentication Required](#2-403-forbidden-auth_forbidden--auth_step_up_required-step-up-authentication-required)
-3. [401 Unauthorized (`AUTH_UNAUTHORIZED` / `AUTH_WS_TICKET_EXPIRED`): WebSocket Ticket Rejection](#3-401-unauthorized-auth_unauthorized--auth_ws_ticket_expired-websocket-ticket-rejection)
+2. [403 Forbidden (`AUTH_FORBIDDEN`): Step-Up Authentication Required](#2-403-forbidden-auth_forbidden-step-up-authentication-required)
+3. [401 Unauthorized (`AUTH_TOKEN_INVALID` / `AUTH_UNAUTHENTICATED`): WebSocket Ticket Rejection](#3-401-unauthorized-auth_token_invalid--auth_unauthenticated-websocket-ticket-rejection)
 4. [Silent Cookie Dropping (`SameSite=Strict`): Cross-Site / Reverse Proxy Session Loss](#4-silent-cookie-dropping-samesitestrict-in-reverse-proxy)
 5. [401 Unauthorized (`AUTH_TOKEN_INVALID`): Clock Skew in Distributed JWT Validation](#5-401-unauthorized-clock-skew-in-jwt-validation)
 6. [503 Service Unavailable (`SERVICE_UNAVAILABLE`): Rate Limiter Fail-Closed Mode](#6-503-service-unavailable-rate-limiter-fail-closed-on-redis-outage)
-7. [409 Conflict (`AUTH_CONFLICT`): Email Already Exists](#7-409-conflict-email-or-username-collision)
+7. [409 Conflict (`RESOURCE_CONFLICT`): Email or Username Collision](#7-409-conflict-email-or-username-collision)
 8. [401 Unauthorized (`AUTH_TOKEN_REUSE_DETECTED`): Token Family Compromise Incident](#8-401-unauthorized-refresh-token-family-compromise)
 
 ---
@@ -27,7 +27,7 @@ The client receives HTTP `422 Unprocessable Entity` with `Content-Type: applicat
   "type": "https://errors.korgan.dev/validation/failed",
   "title": "Validation Failed",
   "status": 422,
-  "detail": "Validation error: refresh_token: ambiguous token: token provided in both cookie and JSON body",
+  "detail": "One or more fields are invalid. See `errors` for details.",
   "instance": "urn:uuid:0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f",
   "code": "VALIDATION_FAILED",
   "errors": [
@@ -40,7 +40,7 @@ The client receives HTTP `422 Unprocessable Entity` with `Content-Type: applicat
 ```
 
 ### Root Cause
-Korgan implements strict dual-mode channel separation to prevent injection attacks and browser state desynchronization. If a client transmits a refresh token in **both** the HTTP Cookie (`__Host-refresh_token` or `refresh_token`) **and** the JSON request body (`{"refresh_token": "..."}`), Korgan aborts the operation immediately as an ambiguous injection attempt.
+Korgan implements strict dual-mode channel separation to prevent injection attacks and browser state desynchronization. Sending a refresh token in **both** the `__Host-refresh_token` cookie **and** the JSON body (or sending body-only under `X-Client-Type: web` / `cookie_only` mode) returns `422 VALIDATION_FAILED`; sending an auth cookie under `X-Client-Type: mobile` / `cli` or `header_only` mode returns `403 AUTH_FORBIDDEN`. Unprefixed `refresh_token` cookies are ignored.
 
 ### Immediate Solution
 
@@ -68,10 +68,10 @@ curl -X POST https://auth.example.com/api/v1/auth/refresh \
 
 ---
 
-## 2. 403 Forbidden (`AUTH_FORBIDDEN` / `AUTH_STEP_UP_REQUIRED`): Step-Up Authentication Required
+## 2. 403 Forbidden (`AUTH_FORBIDDEN`): Step-Up Authentication Required
 
 ### Symptom / Error Code
-A user attempting sensitive account operations (e.g. `POST /api/v1/password/change`, `DELETE /api/v1/sessions`, or `POST /api/v1/auth/passkeys/register/start`) receives HTTP `403 Forbidden` (`AUTH_FORBIDDEN` / `AUTH_STEP_UP_REQUIRED`):
+A user attempting sensitive account operations (e.g. `POST /api/v1/password/change`, `DELETE /api/v1/sessions`, or `POST /api/v1/auth/passkeys/register/start`) receives HTTP `403 Forbidden` (`AUTH_FORBIDDEN`):
 
 ```json
 {
@@ -94,7 +94,7 @@ Or:
   "code": "AUTH_FORBIDDEN"
 }
 ```
-*(Note: In API integration documentation and SDK client taxonomy, this condition is also referred to as `AUTH_STEP_UP_REQUIRED`).*
+*(All step-up rejections use the wire error code `AUTH_FORBIDDEN` at `https://errors.korgan.dev/auth/forbidden`.)*
 
 ### Root Cause
 1. **Stale `auth_time`**: The user logged in more than 15 minutes (900 seconds) ago. Even if access tokens were continuously refreshed, RFC 7519 / OIDC `auth_time` preserves the initial login timestamp across token family rotations.
@@ -121,22 +121,22 @@ async function executeSensitiveAction(actionFn: () => Promise<Response>) {
 
 ---
 
-## 3. 401 Unauthorized (`AUTH_UNAUTHORIZED` / `AUTH_WS_TICKET_EXPIRED`): WebSocket Ticket Rejection
+## 3. 401 Unauthorized (`AUTH_TOKEN_INVALID` / `AUTH_UNAUTHENTICATED`): WebSocket Ticket Rejection
 
 ### Symptom / Error Code
-The real-time gateway or microservice receives HTTP `401 Unauthorized` (`AUTH_UNAUTHORIZED` / `AUTH_WS_TICKET_EXPIRED`) when verifying a client's WebSocket ticket (`POST /api/v1/auth/ws-ticket/verify`):
+The real-time gateway or microservice receives HTTP `401 Unauthorized` (`AUTH_TOKEN_INVALID`, or `AUTH_UNAUTHENTICATED` when `X-Gateway-Secret` fails) when verifying a client's WebSocket ticket (`POST /api/v1/auth/ws-ticket/verify`):
 
 ```json
 {
-  "type": "https://errors.korgan.dev/auth/unauthorized",
-  "title": "Unauthorized",
+  "type": "https://errors.korgan.dev/auth/token-invalid",
+  "title": "Invalid Token",
   "status": 401,
-  "detail": "invalid or expired websocket ticket",
+  "detail": "The provided token is invalid.",
   "instance": "urn:uuid:0192a8f2-9b3d-7000-8000-3c4d5e6f7a8b",
-  "code": "AUTH_UNAUTHORIZED"
+  "code": "AUTH_TOKEN_INVALID"
 }
 ```
-*(Note: In event gateway and monitoring telemetry, this condition is classified under `AUTH_WS_TICKET_EXPIRED`).*
+*(If `auth.ws_gateway_secret` is set and the `X-Gateway-Secret` header is missing or mismatched, Korgan returns `401` with `type: "https://errors.korgan.dev/auth/unauthenticated"` and `code: "AUTH_UNAUTHENTICATED"`.)*
 
 ### Root Cause
 1. **Ticket Expiration**: The client took longer than 15 seconds between obtaining the ticket (`POST /api/v1/auth/ws-ticket`) and initiating the WebSocket connection.
@@ -170,7 +170,7 @@ Web users log in successfully (`200 OK`), but subsequent requests to authenticat
 
 ### Root Cause
 1. **Cross-Origin Deployment**: Frontend is on `app.example.com` while Korgan API is on `api.example.com` without proper site-level cookie scoping. `SameSite=Strict` drops cookies during cross-site navigations.
-2. **Reverse Proxy Stripping Protocol Headers**: Korgan marks cookies with the `Secure` flag. When running behind an SSL-terminating reverse proxy (Nginx, Envoy, Cloudflare), if the proxy fails to pass `X-Forwarded-Proto: https`, Axum treats the connection as insecure HTTP and browser rejects `__Host-` cookies.
+2. **Browser Rejection over Plain HTTP**: Korgan always marks `__Host-access_token` and `__Host-refresh_token` with the `Secure` attribute. If traffic reaches the browser over plain `http://` (or TLS terminates at a proxy without HTTPS between the browser and edge), browsers refuse to store or send `Secure` `__Host-` cookies. Forward `X-Forwarded-Proto: https` at the proxy for downstream services/origin consistency.
 3. **Missing `__Host-` Prefix Invariants**: RFC 6265bis mandates that `__Host-` cookies must have `Secure; Path=/` and must omit the `Domain` attribute.
 
 ### Immediate Solution
@@ -208,7 +208,7 @@ Microservices verifying Korgan access tokens intermittently reject valid tokens 
 Network Time Protocol (NTP) desynchronization across distributed server nodes. If a gateway node's clock runs slightly behind or ahead of Korgan's clock, JWT timestamp assertions (`iat`, `nbf`, `exp`) will fail unless a clock skew margin is configured.
 
 ### Immediate Solution
-1. Korgan includes a built-in **30-second NTP clock skew tolerance** in token verification and Step-Up authentication.
+1. Korgan includes a built-in **60-second NTP clock skew tolerance** in JWT verification (`iat`, `nbf`, `auth_time`) and a **30-second** forward clock skew tolerance in `StepUpUser` `auth_time` checks.
 2. In downstream microservices validating Korgan JWTs, configure a 30-to-60-second leeway in your JWT validator:
 
 ```rust
@@ -233,17 +233,17 @@ All API requests immediately fail with HTTP `503 Service Unavailable`:
 
 ```json
 {
-  "type": "https://errors.korgan.dev/system/service-unavailable",
+  "type": "https://errors.korgan.dev/server/service-unavailable",
   "title": "Service Unavailable",
   "status": 503,
-  "detail": "cache storage error: redis connection timed out",
+  "detail": "The service is temporarily unavailable. Please retry later.",
   "instance": "urn:uuid:0192a8f3-aa4e-7000-8000-4d5e6f7a8b9c",
   "code": "SERVICE_UNAVAILABLE"
 }
 ```
 
 ### Root Cause
-**Fail-Closed Security Design**: Korgan's sliding-window rate limiter treats Redis network partitions as an existential denial-of-service or brute-force threat. To protect cryptographic primitives (Argon2id hashing) and prevent brute-force attacks during Redis unavailability, the rate-limiter layer fails **closed** by default (`fail_closed = true`).
+**Fail-Closed Security Design**: Korgan's sliding-window rate limiter and session blacklist treat Redis network partitions as an availability/security boundary. To protect cryptographic primitives (Argon2id hashing) and enforce immediate session revocation during Redis unavailability, those layers always fail **closed** (internal Redis error details are logged server-side and never returned in the JSON body).
 
 ### Immediate Solution
 1. Check Redis / Valkey container health:
@@ -270,18 +270,18 @@ HTTP `409 Conflict` during user registration:
 
 ```json
 {
-  "type": "https://errors.korgan.dev/auth/conflict",
+  "type": "https://errors.korgan.dev/resource/conflict",
   "title": "Conflict",
   "status": 409,
-  "detail": "email already exists",
+  "detail": "The request conflicts with the current state of the resource.",
   "instance": "urn:uuid:0192a8f4-bb5f-7000-8000-5e6f7a8b9c0d",
-  "code": "AUTH_CONFLICT"
+  "code": "RESOURCE_CONFLICT"
 }
 ```
 
 ### Root Cause
-1. **RFC-Compliant Normalization**: Korgan silently normalizes all emails to trimmed lowercase. E.g., `User@Example.Com` and `user@example.com` map to the identical unique identity index.
-2. **Unicode NFC Username Normalization**: Usernames undergo Unicode NFC canonical normalization to prevent visually deceptive spoofing attacks.
+1. **Case-Insensitive Email Normalization**: Korgan silently normalizes all emails to trimmed lowercase (backed by PostgreSQL `CITEXT`). E.g., `User@Example.Com` and `user@example.com` map to the identical unique identity index.
+2. **Strict ASCII Usernames (`CITEXT` Uniqueness)**: Usernames are trimmed and restricted to 3–30 ASCII alphanumeric and underscore characters (`[A-Za-z0-9_]`), avoiding Unicode homoglyph spoofing (Unicode NFC normalization applies to passwords).
 
 ### Immediate Solution
 Prompt the user to sign in or initiate the password recovery flow via `/api/v1/password/forgot`.
