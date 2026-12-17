@@ -779,13 +779,18 @@ pub async fn verify_ws_ticket(
     // When a gateway secret is configured the endpoint is internal: authenticate the
     // caller *before* touching the ticket so an outsider can neither read nor burn it.
     if let Some(expected) = state.settings.auth.ws_gateway_secret.as_ref() {
-        let expected = expected.expose_secret().as_bytes();
-        let presented = headers
+        use sha2::{Digest, Sha256};
+
+        let expected_digest = Sha256::digest(expected.expose_secret().as_bytes());
+        let presented_opt = headers
             .get("x-gateway-secret")
-            .map(http::HeaderValue::as_bytes)
-            .unwrap_or_default();
-        let authorised = presented.len() == expected.len()
-            && bool::from(subtle::ConstantTimeEq::ct_eq(presented, expected));
+            .map(http::HeaderValue::as_bytes);
+        let presented_digest = Sha256::digest(presented_opt.unwrap_or_default());
+        let authorised = presented_opt.is_some()
+            && bool::from(subtle::ConstantTimeEq::ct_eq(
+                presented_digest.as_slice(),
+                expected_digest.as_slice(),
+            ));
         if !authorised {
             return Err(crate::application::error::AppError::Unauthenticated.into());
         }
