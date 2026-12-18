@@ -169,7 +169,7 @@ impl From<AuthTokensResult> for AuthTokensResponse {
 }
 
 /// Secondary factor challenge ticket issued when MFA is enabled.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema)]
 pub struct MfaChallengeResponse {
     /// Ephemeral ticket required to complete MFA verification.
     #[schema(example = "mfa_ticket_abc123...")]
@@ -178,6 +178,15 @@ pub struct MfaChallengeResponse {
     /// Lifetime of ticket in seconds.
     #[schema(example = 300)]
     pub expires_in_secs: u64,
+}
+
+impl std::fmt::Debug for MfaChallengeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MfaChallengeResponse")
+            .field("mfa_ticket", &"[REDACTED]")
+            .field("expires_in_secs", &self.expires_in_secs)
+            .finish()
+    }
 }
 
 impl From<MfaChallengeResult> for MfaChallengeResponse {
@@ -201,7 +210,7 @@ pub enum LoginResponse {
 }
 
 /// MFA verification request payload.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct VerifyMfaRequest {
     /// Ephemeral challenge ticket from initial login.
     #[schema(example = "mfa_ticket_abc123...")]
@@ -216,6 +225,16 @@ pub struct VerifyMfaRequest {
     pub device_name: Option<String>,
 }
 
+impl std::fmt::Debug for VerifyMfaRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyMfaRequest")
+            .field("mfa_ticket", &"[REDACTED]")
+            .field("code", &"[REDACTED]")
+            .field("device_name", &self.device_name)
+            .finish()
+    }
+}
+
 /// Refresh token request payload.
 #[derive(Debug, Clone, Deserialize, Default, ToSchema)]
 pub struct RefreshTokenRequest {
@@ -226,11 +245,19 @@ pub struct RefreshTokenRequest {
 }
 
 /// Email verification request payload.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct VerifyEmailRequest {
     /// Opaque verification token from email.
     #[schema(example = "verify_token_123...")]
     pub token: String,
+}
+
+impl std::fmt::Debug for VerifyEmailRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyEmailRequest")
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Generic message response.
@@ -687,11 +714,19 @@ const fn default_ws_ticket_ttl() -> u64 {
 }
 
 /// WebSocket ticket verification request.
-#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct VerifyWsTicketRequest {
     /// Opaque ticket to verify and consume.
     #[schema(example = "dGhpcy1pcy1hLXNhbXBsZS1iYXNlNjQtdXJsLXNlY3JldA")]
     pub ticket: String,
+}
+
+impl std::fmt::Debug for VerifyWsTicketRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyWsTicketRequest")
+            .field("ticket", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// WebSocket ticket verification response payload.
@@ -798,4 +833,34 @@ pub async fn verify_ws_ticket(
 
     let payload = state.verify_ws_ticket_use_case.execute(&req.ticket).await?;
     Ok(Json(payload.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sec_krg_sec_24_auth_dtos_redact_secrets_in_debug() {
+        let mfa_resp = MfaChallengeResponse {
+            mfa_ticket: "secret-mfa-ticket-xyz".to_string(),
+            expires_in_secs: 300,
+        };
+        let mfa_req = VerifyMfaRequest {
+            mfa_ticket: "secret-mfa-ticket-xyz".to_string(),
+            code: "654321".to_string(),
+            device_name: Some("Laptop".to_string()),
+        };
+        let email_req = VerifyEmailRequest {
+            token: "secret-email-token-xyz".to_string(),
+        };
+        let ws_req = VerifyWsTicketRequest {
+            ticket: "secret-ws-ticket-xyz".to_string(),
+        };
+
+        assert!(!format!("{mfa_resp:?}").contains("secret-mfa-ticket-xyz"));
+        assert!(!format!("{mfa_req:?}").contains("secret-mfa-ticket-xyz"));
+        assert!(!format!("{mfa_req:?}").contains("654321"));
+        assert!(!format!("{email_req:?}").contains("secret-email-token-xyz"));
+        assert!(!format!("{ws_req:?}").contains("secret-ws-ticket-xyz"));
+    }
 }

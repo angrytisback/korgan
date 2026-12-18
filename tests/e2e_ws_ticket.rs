@@ -1153,6 +1153,8 @@ async fn test_ws_ticket_verify_requires_gateway_secret_when_configured() -> Test
         .oneshot(call(Some("gateway-shared-secret-WRONG-000000"))?)
         .await?;
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let short_wrong: Response = ctx.app.clone().oneshot(call(Some("short"))?).await?;
+    assert_eq!(short_wrong.status(), StatusCode::UNAUTHORIZED);
 
     // The correct secret succeeds: the earlier rejected calls did not burn the ticket.
     let ok: Response = ctx.app.clone().oneshot(call(Some(SECRET))?).await?;
