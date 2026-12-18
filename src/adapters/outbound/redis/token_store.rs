@@ -225,13 +225,14 @@ impl TokenStore for RedisTokenStore {
         payload: &WsTicketPayload,
         ttl_sec: u64,
     ) -> Result<(), PortError> {
+        let ttl_secs = expiry_secs(Duration::from_secs(ttl_sec))?;
         let mut conn = self.get_conn().await?;
         let key = cache_keys::ws_ticket(ticket);
         let namespaced = self.namespaced_key(&key);
         let json = serde_json::to_string(payload)
             .map_err(|e| PortError::cache(format!("failed to serialize ws ticket payload: {e}")))?;
 
-        conn.set_ex::<_, _, ()>(namespaced, json, ttl_sec.max(1))
+        conn.set_ex::<_, _, ()>(namespaced, json, ttl_secs)
             .await
             .map_err(|e| PortError::cache(format!("failed to save ws ticket in Redis: {e}")))?;
 
@@ -309,6 +310,19 @@ mod tests {
         let items = [("k1", "v1", Duration::from_secs(60))];
         let res = store.set_tokens_batch(&items).await;
         assert!(res.is_err());
+        assert!(matches!(res, Err(PortError::Cache(_))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sec_krg_sec_25_save_ws_ticket_enforces_max_expiry_secs() -> TestResult {
+        let pool =
+            deadpool_redis::Config::default().create_pool(Some(deadpool_redis::Runtime::Tokio1))?;
+        let store = RedisTokenStore::new(pool, "test");
+        let payload = WsTicketPayload::new("sub", "sid", "user");
+        let res = store
+            .save_ws_ticket("ticket123", &payload, MAX_EXPIRY_SECS + 1)
+            .await;
         assert!(matches!(res, Err(PortError::Cache(_))));
         Ok(())
     }
