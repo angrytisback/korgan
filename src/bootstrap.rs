@@ -341,7 +341,7 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
             redirect_uri.to_owned(),
         )?))
     } else {
-        Some(Arc::new(NoopOAuthProvider::new(OAuthProvider::Apple)))
+        None
     };
 
     let webauthn_origins = settings.webauthn.effective_origins();
@@ -505,6 +505,23 @@ mod tests {
         assert_eq!(timeouts.wait, Some(Duration::from_secs(2)));
         assert_eq!(timeouts.create, Some(Duration::from_secs(2)));
         assert_eq!(timeouts.recycle, Some(Duration::from_secs(2)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabled_apple_oauth_leaves_provider_unwired_and_fails_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let settings = settings(&[])?;
+        assert!(!settings.oauth.apple.enabled);
+        let (state, _worker) = build_state(Arc::new(settings)).map_err(|e| e.to_string())?;
+        let res = state
+            .generate_oauth_url_use_case
+            .execute(OAuthProvider::Apple)
+            .await;
+        assert!(matches!(
+            res,
+            Err(crate::application::error::AppError::Forbidden)
+        ));
         Ok(())
     }
 }

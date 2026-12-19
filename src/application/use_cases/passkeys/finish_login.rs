@@ -8,6 +8,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use smallvec::smallvec;
 use uuid::Uuid;
+use validator::Validate;
 use webauthn_rs::prelude::{
     DiscoverableAuthentication, Passkey as WebauthnPasskey, PublicKeyCredential,
 };
@@ -117,6 +118,7 @@ impl FinishPasskeyLoginUseCase {
         &self,
         cmd: PasskeyLoginFinishCommand,
     ) -> Result<AuthTokensResult, AppError> {
+        cmd.validate()?;
         let now = Utc::now();
 
         let (mut passkey_entity, updated_passkey) = self

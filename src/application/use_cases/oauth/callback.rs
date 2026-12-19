@@ -126,7 +126,10 @@ impl OAuthCallbackUseCase {
         let profile = self.validate_state_and_exchange(&cmd).await?;
         let now = Utc::now();
         let provider = cmd.provider;
-        let user = match self.resolve_or_link_user(provider, profile, now).await {
+        let user = match self
+            .resolve_or_link_user(provider, profile, &cmd, now)
+            .await
+        {
             Ok(user) => user,
             Err(error) => {
                 self.record_refusal(&cmd, None, "account_resolution_refused")
@@ -300,6 +303,7 @@ impl OAuthCallbackUseCase {
         &self,
         provider: OAuthProvider,
         profile: OAuthProfile,
+        cmd: &OAuthCallbackCommand,
         now: DateTime<Utc>,
     ) -> Result<User, AppError> {
         let maybe_account = self
@@ -327,24 +331,30 @@ impl OAuthCallbackUseCase {
         let maybe_user = self.user_repo.find_by_email(&profile.email).await?;
 
         let (user, is_new_user) = if let Some(existing_user) = maybe_user {
-            let resolved = if existing_user.status == AccountStatus::Unverified {
-                self.defend_pre_account_takeover(existing_user, now).await?
-            } else {
-                existing_user.can_login(now)?;
-                // A first-time email-based link must not let a federated login
-                // sidestep the account's second factor: MFA-protected accounts
-                // have to be linked from an authenticated session instead.
-                if existing_user.mfa_enabled {
-                    tracing::warn!(
-                        user_id = %existing_user.id,
-                        provider = provider.as_str(),
-                        "refusing email-based OAuth link onto MFA-protected account"
-                    );
-                    return Err(AppError::Forbidden);
-                }
-                existing_user
-            };
-            (resolved, false)
+            if existing_user.status == AccountStatus::Unverified {
+                return self
+                    .defend_pre_account_takeover(
+                        existing_user,
+                        provider,
+                        profile.provider_user_id,
+                        cmd,
+                        now,
+                    )
+                    .await;
+            }
+            existing_user.can_login(now)?;
+            // A first-time email-based link must not let a federated login
+            // sidestep the account's second factor: MFA-protected accounts
+            // have to be linked from an authenticated session instead.
+            if existing_user.mfa_enabled {
+                tracing::warn!(
+                    user_id = %existing_user.id,
+                    provider = provider.as_str(),
+                    "refusing email-based OAuth link onto MFA-protected account"
+                );
+                return Err(AppError::Forbidden);
+            }
+            (existing_user, false)
         } else {
             let mut new_user = User::new(profile.email, None, None);
             new_user.status = AccountStatus::Active;
@@ -362,6 +372,9 @@ impl OAuthCallbackUseCase {
     async fn defend_pre_account_takeover(
         &self,
         mut existing_user: User,
+        provider: OAuthProvider,
+        provider_user_id: String,
+        cmd: &OAuthCallbackCommand,
         now: DateTime<Utc>,
     ) -> Result<User, AppError> {
         // R1.3 Pre-account takeover defense:
@@ -374,26 +387,57 @@ impl OAuthCallbackUseCase {
         existing_user.verify_email(now);
         // 4. Validate login eligibility
         existing_user.can_login(now)?;
-        // 5. Persist ONLY these fields, and only while the account is still
-        // `Unverified` (compare-and-set): a concurrent ban must not be undone.
-        if !self
-            .user_repo
-            .activate_unverified_for_oauth(&existing_user.id, now)
-            .await?
-        {
-            return Err(AppError::Forbidden);
-        }
-        // 6. Invalidate all existing sessions across all devices
+
+        let new_account = OAuthAccount::new(existing_user.id, provider, provider_user_id);
+        let user_id = existing_user.id;
+        let actor_ip = cmd.ip_address;
+        let user_agent = cmd.user_agent.clone();
+        let request_id = cmd.request_id;
+
+        // 5-7. Atomically activate, revoke pre-existing sessions, link the OAuth
+        // account, and enqueue the audit record inside a single transaction.
         let revoked_ids = self
-            .session_repo
-            .revoke_all_user_sessions(
-                &existing_user.id,
-                None,
-                "oauth_pre_account_takeover_defense",
+            .event_bus
+            .audited_with(
+                async {
+                    if !self
+                        .user_repo
+                        .activate_unverified_for_oauth(&user_id, now)
+                        .await?
+                    {
+                        return Err(AppError::Forbidden);
+                    }
+                    let revoked_ids = self
+                        .session_repo
+                        .revoke_all_user_sessions(
+                            &user_id,
+                            None,
+                            "oauth_pre_account_takeover_defense",
+                        )
+                        .await?;
+                    self.oauth_repo
+                        .link_oauth_account(None, &new_account)
+                        .await?;
+                    Ok(revoked_ids)
+                },
+                |revoked_ids: &Vec<crate::domain::value_objects::SessionId>| {
+                    AuditLog::new(
+                        Some(user_id),
+                        Some(actor_ip),
+                        user_agent,
+                        request_id,
+                        "oauth_pre_account_takeover_defense",
+                        AuditEventStatus::Success,
+                        serde_json::json!({
+                            "provider": provider.as_str(),
+                            "revoked_sessions": revoked_ids.len()
+                        }),
+                    )
+                },
             )
             .await?;
 
-        // 7. Sync revoked sessions to distributed TokenStore blacklist
+        // 8. After commit, sync revoked sessions to distributed TokenStore blacklist
         blacklist_sessions_best_effort(
             self.token_store.clone(),
             &revoked_ids,

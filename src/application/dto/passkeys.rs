@@ -59,7 +59,7 @@ pub struct PasskeyLoginStartResult {
 }
 
 /// Command for finishing discoverable passkey login.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Validate)]
 pub struct PasskeyLoginFinishCommand {
     /// Challenge identifier obtained during login start.
     pub challenge_id: Uuid,

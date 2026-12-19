@@ -64,7 +64,7 @@ To maintain our strict security guarantees, extreme performance, and architectur
 We enforce compile-time SQL verification via SQLx macros (`sqlx::query!`, `sqlx::query_as!`). All CI jobs and Docker builds run with `SQLX_OFFLINE=true` without requiring a live database.
 
 When modifying or adding database queries:
-1. Never modify existing applied SQL migration files. Introduce schema changes via a new sequentially numbered migration file in `migrations/` (e.g., `migrations/0011_feature.sql`).
+1. Never modify existing applied SQL migration files. Introduce schema changes via a new sequentially numbered migration file in `migrations/` (e.g., `migrations/0012_feature.sql`).
 2. Run migrations against a local PostgreSQL 17 test instance:
    ```bash
    sqlx migrate run --database-url "postgres://postgres:postgres@localhost:5432/iam_dev"
@@ -86,10 +86,10 @@ Before submitting a Pull Request, run the full verification gate locally. `make 
 cargo fmt --all -- --check
 
 # 2. Run static analysis with strict warnings denied
-SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings
+SQLX_OFFLINE=true cargo clippy --locked --all-targets --all-features -- -D warnings
 
 # 3. Run all unit, integration, and E2E tests
-SQLX_OFFLINE=true cargo test
+SQLX_OFFLINE=true cargo test --locked --all-targets
 
 # 4. Verify dependency security advisories (both lockfiles, warnings denied)
 cargo audit --deny warnings
