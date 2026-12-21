@@ -916,3 +916,44 @@ async fn test_user_unlock_idempotency_and_invalid_email() -> TestResult {
 
     Ok(())
 }
+
+/// KRG-SEC-41: the password must not be an option, because command lines are visible to every
+/// user of the host; it is read from standard input instead.
+#[test]
+fn sec_41_bootstrap_takes_the_password_from_standard_input_only() -> TestResult {
+    use clap::Parser as _;
+    use korgan::adapters::inbound::cli::{Cli, read_bootstrap_password};
+
+    assert!(Cli::try_parse_from(["korgan", "bootstrap", "--email", "a@example.com"]).is_ok());
+    assert!(
+        Cli::try_parse_from([
+            "korgan",
+            "bootstrap",
+            "--email",
+            "a@example.com",
+            "--password",
+            "x"
+        ])
+        .is_err()
+    );
+
+    for input in [
+        "Pass word 123!\n",
+        "Pass word 123!\r\nignored",
+        "Pass word 123!",
+    ] {
+        assert_eq!(
+            read_bootstrap_password(input.as_bytes())?.as_str(),
+            "Pass word 123!"
+        );
+    }
+    for refused in [
+        Vec::new(),
+        b"\n".to_vec(),
+        b"\xff\n".to_vec(),
+        vec![b'a'; 1 << 20],
+    ] {
+        assert!(read_bootstrap_password(refused.as_slice()).is_err());
+    }
+    Ok(())
+}

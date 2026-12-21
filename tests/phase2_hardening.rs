@@ -1468,7 +1468,10 @@ async fn test_event_worker_drains_buffered_events_on_shutdown() -> TestResult {
 
 #[test]
 fn test_process_memory_hardening_execution() {
-    korgan::security::harden_process_memory();
+    let report = korgan::security::harden_process_memory();
+    report.log();
+    #[cfg(target_os = "linux")]
+    assert!(report.failures().is_empty(), "{report:?}");
 
     #[cfg(unix)]
     {

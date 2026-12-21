@@ -83,7 +83,10 @@ impl BootstrapSuperadminUseCase {
         self.event_bus
             .audited(
                 async {
-                    self.user_repo.create(&user).await?;
+                    // The check above only gives an early answer; this one decides.
+                    if !self.user_repo.create_first_admin(&user).await? {
+                        return Err(AppError::Forbidden);
+                    }
                     Ok::<(), AppError>(())
                 },
                 AuditLog::new(

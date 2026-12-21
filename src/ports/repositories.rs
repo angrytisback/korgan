@@ -311,6 +311,16 @@ pub trait UserRepository: Send + Sync + 'static {
         }
     }
 
+    /// Creates `user` unless an administrative user already exists, and returns whether it was
+    /// created. Adapters must serialize concurrent calls so that only one can succeed.
+    async fn create_first_admin(&self, user: &User) -> Result<bool, PortError> {
+        if self.has_admin_user().await? {
+            return Ok(false);
+        }
+        self.create(user).await?;
+        Ok(true)
+    }
+
     /// Checks whether an administrative user (`admin` or `superadmin`) already exists.
     async fn has_admin_user(&self) -> Result<bool, PortError> {
         Ok(false)

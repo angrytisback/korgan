@@ -1910,3 +1910,45 @@ async fn sec_37_an_expired_lockout_restarts_the_counter() -> TestResult {
 
     db.drop_db().await
 }
+
+/// KRG-SEC-42: checking for an administrator and creating one is a single step.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn sec_42_concurrent_bootstraps_create_one_administrator() -> TestResult {
+    use korgan::adapters::outbound::crypto::Argon2PasswordHasher;
+    use korgan::application::error::AppError;
+    use korgan::application::use_cases::BootstrapSuperadminUseCase;
+
+    let db = TestDb::create().await?;
+    let (bus, _audit) = atomic_bus(&db).await?;
+    let use_case = BootstrapSuperadminUseCase::new(
+        std::sync::Arc::new(PostgresUserRepository::new(db.pool.clone())),
+        std::sync::Arc::new(Argon2PasswordHasher::new(1024, 1, 1)?),
+        bus,
+    );
+
+    let mut tasks = Vec::new();
+    for n in 0..6 {
+        let use_case = use_case.clone();
+        tasks.push(tokio::spawn(async move {
+            use_case
+                .execute(&format!("root{n}@example.com"), "SuperSecret123!")
+                .await
+        }));
+    }
+    let mut created = 0;
+    for task in tasks {
+        match task.await? {
+            Ok(_) => created += 1,
+            Err(AppError::Forbidden) => {}
+            Err(other) => return Err(format!("unexpected error {other:?}").into()),
+        }
+    }
+    assert_eq!(created, 1);
+    let admins: i64 = sqlx::query_scalar("SELECT count(*) FROM users WHERE role = 'superadmin'")
+        .fetch_one(&db.pool)
+        .await?;
+    assert_eq!(admins, 1);
+
+    db.drop_db().await
+}

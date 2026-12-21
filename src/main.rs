@@ -6,6 +6,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::error::Error;
+use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use clap::Parser;
 use korgan::adapters::inbound::cli::{
     AuditCommands, Cli, Commands, UserCommands, handle_audit_verify, handle_bootstrap,
-    handle_user_unlock,
+    handle_user_unlock, read_bootstrap_password,
 };
 use korgan::adapters::inbound::http::{AppState, build_router};
 use korgan::application::use_cases::cancellation::wait_for_shielded_tasks;
@@ -40,7 +41,7 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn Error>> {
     // 1. Process memory hardening against core dumps
-    security::harden_process_memory();
+    let hardening = security::harden_process_memory();
 
     match dotenvy::dotenv() {
         Ok(_) => {}
@@ -52,6 +53,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let settings = Arc::new(Settings::load()?);
     telemetry::init(&settings.telemetry)?;
+    hardening.log();
     for store in settings.insecure_transports() {
         tracing::warn!(
             store,
@@ -82,7 +84,12 @@ async fn run_cli_command(
     worker: &mut EventWorker,
 ) -> Result<(), Box<dyn Error>> {
     match command {
-        Commands::Bootstrap { email, password } => {
+        Commands::Bootstrap { email } => {
+            let stdin = std::io::stdin();
+            if stdin.is_terminal() {
+                eprint!("Superadmin password (visible while typing): ");
+            }
+            let password = read_bootstrap_password(stdin.lock())?;
             let result = handle_bootstrap(state, &email, &password).await;
             worker.drain().await;
             result?;

@@ -13,6 +13,9 @@ use crate::domain::value_objects::{EmailAddress, PasswordHash, UserId, Username}
 use crate::ports::errors::PortError;
 use crate::ports::repositories::UserRepository;
 
+/// Advisory lock that serializes creation of the first administrator.
+const BOOTSTRAP_LOCK_ID: i64 = 75_798_248;
+
 /// PostgreSQL user repository backed by `sqlx::PgPool`.
 #[derive(Debug, Clone)]
 pub struct PostgresUserRepository {
@@ -1067,6 +1070,24 @@ impl UserRepository for PostgresUserRepository {
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Some(purged_ids))
+    }
+
+    async fn create_first_admin(&self, user: &User) -> Result<bool, PortError> {
+        {
+            // Held until the surrounding transaction ends, so a second bootstrap waits here and
+            // then sees the administrator the first one committed.
+            let mut conn = self.conn().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1);")
+                .bind(BOOTSTRAP_LOCK_ID)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| map_sqlx_error(e, "acquire bootstrap lock"))?;
+        }
+        if self.has_admin_user().await? {
+            return Ok(false);
+        }
+        self.create(user).await?;
+        Ok(true)
     }
 
     async fn has_admin_user(&self) -> Result<bool, PortError> {

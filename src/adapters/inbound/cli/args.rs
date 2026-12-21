@@ -20,14 +20,13 @@ pub struct Cli {
 pub enum Commands {
     /// Runs the HTTP API server (default when no subcommand is specified).
     Serve,
-    /// Bootstrap the first superadmin user.
+    /// Bootstrap the first superadmin user. The password is read from standard input.
+    ///
+    /// It is not an option because command lines are visible to every user of the host.
     Bootstrap {
         /// Superadmin email address.
         #[arg(long)]
         email: String,
-        /// Superadmin password.
-        #[arg(long)]
-        password: String,
     },
     /// Audit log chain operations.
     Audit {

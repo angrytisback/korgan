@@ -2,7 +2,10 @@
 
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
+use std::io::BufRead;
+
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::adapters::inbound::http::AppState;
 use crate::application::error::AppError;
@@ -17,6 +20,30 @@ pub enum CliError {
     /// Cryptographic chain corruption detected.
     #[error("audit chain corrupted at record {0}")]
     AuditCorrupted(String),
+    /// The bootstrap password could not be read from standard input.
+    #[error("cannot read the password from standard input: {0}")]
+    PasswordInput(#[from] std::io::Error),
+}
+
+/// Upper bound for the password line; far above the accepted password length.
+const MAX_PASSWORD_LINE_BYTES: u64 = 4096;
+
+/// Reads the bootstrap password: the first line of `input`, without its line ending.
+///
+/// # Errors
+///
+/// Returns [`CliError::PasswordInput`] if the input is unreadable, empty, too long or not UTF-8.
+pub fn read_bootstrap_password(input: impl BufRead) -> Result<Zeroizing<String>, CliError> {
+    let mut line = Zeroizing::new(String::with_capacity(256));
+    let read = input.take(MAX_PASSWORD_LINE_BYTES).read_line(&mut line)?;
+    if u64::try_from(read).unwrap_or(u64::MAX) >= MAX_PASSWORD_LINE_BYTES {
+        return Err(std::io::Error::other("the line is too long").into());
+    }
+    let password = line.trim_end_matches(['\r', '\n']);
+    if password.is_empty() {
+        return Err(std::io::Error::other("no password was given").into());
+    }
+    Ok(Zeroizing::new(password.to_owned()))
 }
 
 /// Executes the bootstrap command to create the initial superadmin.
