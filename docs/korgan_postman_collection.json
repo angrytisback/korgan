@@ -7,6 +7,12 @@
   },
   "variable": [
     {
+      "key": "web_origin",
+      "value": "http://localhost:3000",
+      "type": "string",
+      "description": "An origin listed in server.cors_allowed_origins"
+    },
+    {
       "key": "base_url",
       "value": "http://localhost:8080",
       "type": "string"
@@ -386,7 +392,11 @@
               },
               {
                 "key": "Cookie",
-                "value": "refresh_token=fake_cookie_token"
+                "value": "__Host-refresh_token=fake_cookie_token"
+              },
+              {
+                "key": "Origin",
+                "value": "{{web_origin}}"
               }
             ],
             "body": {

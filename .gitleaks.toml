@@ -39,3 +39,17 @@ regexes = [
   '''eyJhbGciOiJSUzI1NiIsImtpZCI6IlRFU1RLSUQxIn0\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+''',
 ]
 
+[[allowlists]]
+description = "Invented example values: the tokens shown in the guides and the gateway secrets of 15 and 16 characters in tests/config_rules.rs."
+regexes = [
+  '''^rg_GmV0JYfDEzxMJIjtSNvoiqAv1TQu875zr_CJPO2Y$''',
+  '''^eyJ0eXAiOiJhdCtqd3QiLCJhbGciOiJFZERTQSJ9\.\.\.$''',
+  '''^0123456789abcdef?$''',
+]
+
+[[allowlists]]
+description = "Login command in the user guide: an example.com address with an example password."
+regexTarget = "line"
+regexes = [
+  '''"email":"ada@example\.com","password":"correct horse battery staple"''',
+]
