@@ -2253,6 +2253,7 @@ dependencies = [
 name = "korgan-fuzz"
 version = "0.0.0"
 dependencies = [
+ "http",
  "korgan",
  "libfuzzer-sys",
 ]

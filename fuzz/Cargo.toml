@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 korgan = { path = ".." }
+http = "1"
 
 [workspace]
 
@@ -37,6 +38,13 @@ bench = false
 [[bin]]
 name = "pending_totp_open"
 path = "fuzz_targets/pending_totp_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "client_metadata"
+path = "fuzz_targets/client_metadata.rs"
 test = false
 doc = false
 bench = false
