@@ -248,6 +248,14 @@ impl Settings {
                 "auth.refresh_token_ttl_secs must not exceed {MAX_LIFETIME_SECS}"
             ));
         }
+        if auth.session_max_lifetime_secs < auth.refresh_token_ttl_secs
+            || auth.session_max_lifetime_secs > MAX_LIFETIME_SECS
+        {
+            problems.push(format!(
+                "auth.session_max_lifetime_secs must be between auth.refresh_token_ttl_secs and \
+                 {MAX_LIFETIME_SECS}"
+            ));
+        }
         for (name, value) in [
             (
                 "auth.email_verification_ttl_secs",

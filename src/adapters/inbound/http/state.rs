@@ -262,7 +262,8 @@ fn build_auth_use_cases(
         Duration::from_secs(auth.refresh_token_ttl_secs),
         auth.issuer.clone(),
         auth.audience.clone(),
-    );
+    )
+    .with_max_session_lifetime(auth.session_max_lifetime());
 
     let verify_email = VerifyEmailUseCase::new(
         ports.user_repo.clone(),

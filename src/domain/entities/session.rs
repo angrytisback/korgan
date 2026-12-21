@@ -177,6 +177,20 @@ impl Session {
         }
     }
 
+    /// The moment the login behind this session is `max_lifetime` old. Rotation keeps
+    /// `created_at`, so refreshing never moves it.
+    #[inline]
+    #[must_use]
+    pub fn absolute_expiry(&self, max_lifetime: Duration) -> DateTime<Utc> {
+        crate::domain::time::saturating_add(self.created_at, max_lifetime)
+    }
+
+    /// Brings `expires_at` forward so the session never outlives [`Self::absolute_expiry`].
+    #[inline]
+    pub fn limit_lifetime(&mut self, max_lifetime: Duration) {
+        self.expires_at = self.expires_at.min(self.absolute_expiry(max_lifetime));
+    }
+
     /// Explicitly revokes this session with a reason.
     #[inline]
     pub fn revoke(&mut self, reason: impl Into<String>, now: DateTime<Utc>) {

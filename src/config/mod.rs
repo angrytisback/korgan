@@ -262,6 +262,10 @@ const fn default_max_concurrent_requests() -> usize {
     4096
 }
 
+const fn default_session_max_lifetime_secs() -> u64 {
+    90 * 24 * 3600
+}
+
 /// HTTP server settings.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -535,6 +539,9 @@ pub struct AuthSettings {
     pub access_token_ttl_secs: u64,
     /// Refresh token / session lifetime.
     pub refresh_token_ttl_secs: u64,
+    /// Absolute session lifetime: refreshing stops working this long after the login.
+    #[serde(default = "default_session_max_lifetime_secs")]
+    pub session_max_lifetime_secs: u64,
     /// E-mail verification token lifetime.
     pub email_verification_ttl_secs: u64,
     /// Password reset token lifetime.
@@ -556,6 +563,18 @@ pub struct AuthSettings {
     /// leaves the endpoint unauthenticated (tickets remain single-use, 256-bit and 15 s lived).
     #[serde(default)]
     pub ws_gateway_secret: Option<SecretString>,
+}
+
+impl AuthSettings {
+    /// Absolute session lifetime as a calendar duration.
+    #[must_use]
+    pub fn session_max_lifetime(&self) -> chrono::Duration {
+        // `validate` bounds the value to ten years; the fallback is never reached.
+        i64::try_from(self.session_max_lifetime_secs)
+            .ok()
+            .and_then(chrono::Duration::try_seconds)
+            .unwrap_or(chrono::Duration::MAX)
+    }
 }
 
 /// Outbound mail settings.

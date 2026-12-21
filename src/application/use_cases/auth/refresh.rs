@@ -20,6 +20,9 @@ use crate::ports::cache::TokenStore;
 use crate::ports::repositories::{SessionRepository, UserRepository};
 use crate::ports::services::{AccessTokenClaims, TokenSigner};
 
+/// Default for how long one login can be extended by refreshing.
+const DEFAULT_MAX_SESSION_LIFETIME: chrono::Duration = chrono::Duration::days(90);
+
 /// Coordinates token rotation with automatic replay attack detection.
 #[derive(Clone)]
 pub struct RefreshSessionUseCase {
@@ -31,6 +34,7 @@ pub struct RefreshSessionUseCase {
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
     rotation_grace_period: chrono::Duration,
+    max_session_lifetime: chrono::Duration,
     jwt_issuer: Cow<'static, str>,
     jwt_audience: Cow<'static, str>,
 }
@@ -41,6 +45,7 @@ impl std::fmt::Debug for RefreshSessionUseCase {
             .field("access_token_ttl", &self.access_token_ttl)
             .field("refresh_token_ttl", &self.refresh_token_ttl)
             .field("rotation_grace_period", &self.rotation_grace_period)
+            .field("max_session_lifetime", &self.max_session_lifetime)
             .finish_non_exhaustive()
     }
 }
@@ -69,6 +74,7 @@ impl RefreshSessionUseCase {
             access_token_ttl,
             refresh_token_ttl,
             rotation_grace_period: chrono::Duration::seconds(10),
+            max_session_lifetime: DEFAULT_MAX_SESSION_LIFETIME,
             jwt_issuer: jwt_issuer.into(),
             jwt_audience: jwt_audience.into(),
         }
@@ -78,6 +84,13 @@ impl RefreshSessionUseCase {
     #[must_use]
     pub const fn with_rotation_grace_period(mut self, period: chrono::Duration) -> Self {
         self.rotation_grace_period = period;
+        self
+    }
+
+    /// Overrides how long after the login refreshing stops working (default: 90 days).
+    #[must_use]
+    pub const fn with_max_session_lifetime(mut self, lifetime: chrono::Duration) -> Self {
+        self.max_session_lifetime = lifetime;
         self
     }
 
@@ -152,7 +165,9 @@ impl RefreshSessionUseCase {
 
         // Expired token check MUST happen before replay check to ensure expired tokens
         // never trigger false-positive family revocations.
-        if existing.is_expired(now) {
+        // The absolute limit is checked as well: a session issued before the limit existed (or
+        // was lowered) can carry a later `expires_at`.
+        if existing.is_expired(now) || existing.absolute_expiry(self.max_session_lifetime) <= now {
             return Err(AppError::TokenExpired);
         }
 
@@ -181,13 +196,14 @@ impl RefreshSessionUseCase {
 
         let user_id = existing.user_id;
         let mut session = existing;
-        let new_session = session.rotate(
+        let mut new_session = session.rotate(
             new_token_hash,
             refresh_chrono,
             now,
             cmd.ip_address,
             cmd.user_agent.clone(),
         );
+        new_session.limit_lifetime(self.max_session_lifetime);
 
         // 4. Atomically mark old session replaced AND insert new session in single CTE/transaction
         let rotated = self

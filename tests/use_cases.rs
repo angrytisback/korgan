@@ -5977,6 +5977,72 @@ async fn sec_35_the_username_does_not_reveal_a_taken_address_either() -> TestRes
 }
 
 // ---------------------------------------------------------------------------
+// KRG-SEC-36: refreshing cannot extend a session forever
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sec_36_refreshing_stops_at_the_absolute_session_lifetime() -> TestResult {
+    let user_repo = Arc::new(MockUserRepository::default());
+    let session_repo = Arc::new(MockSessionRepository::default());
+    let (event_bus, _rx) = EventBus::new(100);
+    let mut user = User::new(EmailAddress::parse("abs@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+    let use_case = RefreshSessionUseCase::new(
+        session_repo.clone(),
+        user_repo,
+        Arc::new(MockTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        event_bus,
+        Duration::from_secs(900),
+        Duration::from_secs(30 * 86400),
+        "https://api.iam.dev".to_owned(),
+        "api".to_owned(),
+    )
+    .with_max_session_lifetime(chrono::Duration::days(90));
+
+    // `expires_at` is still ahead in both cases; only the age of the login differs.
+    for (age_days, raw) in [(80, "eighty"), (91, "ninety-one")] {
+        let mut session = Session::new(
+            user.id,
+            token_utils::hash_token(raw),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            None,
+            None,
+            chrono::Duration::days(20),
+        );
+        session.created_at = Utc::now() - chrono::Duration::days(age_days);
+        session_repo.create(&session).await?;
+
+        let refreshed = use_case
+            .execute(RefreshTokenCommand {
+                refresh_token: raw.to_owned(),
+                ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                user_agent: None,
+                request_id: RequestId::new(),
+            })
+            .await;
+        if age_days > 90 {
+            assert!(
+                matches!(refreshed, Err(AppError::TokenExpired)),
+                "{refreshed:?}"
+            );
+            continue;
+        }
+        let rotated = session_repo
+            .find_by_id(&refreshed?.session_id)
+            .await?
+            .ok_or("rotated session missing")?;
+        assert_eq!(
+            rotated.expires_at,
+            rotated.created_at + chrono::Duration::days(90),
+            "a refresh must not reach past the limit"
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // KRG-SEC-38: a stolen session is no uncounted password oracle
 // ---------------------------------------------------------------------------
 

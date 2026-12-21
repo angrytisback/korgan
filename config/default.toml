@@ -91,6 +91,8 @@ audience = "korgan"
 token_delivery_mode = "dual"
 access_token_ttl_secs = 900
 refresh_token_ttl_secs = 2592000
+# Absolute limit: a session cannot be refreshed any longer this long after the login.
+session_max_lifetime_secs = 7776000
 email_verification_ttl_secs = 86400
 password_reset_ttl_secs = 3600
 mfa_challenge_ttl_secs = 300
