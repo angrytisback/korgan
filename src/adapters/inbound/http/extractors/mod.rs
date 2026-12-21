@@ -1,5 +1,6 @@
 //! Request extractors for authentication and client connection metadata.
 
+/// Extractors that authenticate a request.
 pub mod auth;
 pub mod metadata;
 

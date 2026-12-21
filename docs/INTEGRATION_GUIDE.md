@@ -1,272 +1,209 @@
-# Korgan Developer Integration Guide
+# Integration guide
 
-Enterprise integration manual for **Korgan (`korgan`)**, an RFC-compliant Identity & Access Management (IAM) engine written in Rust.
+How to connect a client or a service to Korgan, with complete requests and answers. Read [what you must know first](USER_AND_INTEGRATION_GUIDE.md#connect-your-application), then the section for your kind of client. All fields are in the [API reference](API_REFERENCE.md).
 
----
+1. [Browser](#1-browser)
+2. [Mobile, desktop and command line](#2-mobile-desktop-and-command-line)
+3. [Services that check tokens](#3-services-that-check-tokens)
+4. [Realtime gateways](#4-realtime-gateways)
+5. [Passkeys](#5-passkeys)
+6. [Sign-in with Google, GitHub or Apple](#6-sign-in-with-google-github-or-apple)
 
-## 1. Architectural Integration Models
+The examples use `https://id.example.com` for Korgan and `https://app.example.com` for your site.
 
-Korgan supports three distinct client consumption paradigms:
+## 1. Browser
 
-1. **Web Single-Page Applications (SPAs) & SSR Applications**: Fully automated, XSS-resilient session management using strict `__Host-` prefixed, `HttpOnly`, `SameSite=Strict` cookies.
-2. **Mobile Apps (iOS/Android) & Command-Line Interfaces (CLIs)**: Pure JSON transport with explicit Bearer token handling and storage in secure enclaves (e.g., iOS Keychain, Android Keystore).
-3. **Real-time Gateway Services (WebSocket / WebRTC Signaling)**: Zero-overhead, ephemeral single-use tickets designed to authenticate streaming connections without exposing long-lived credentials over query strings.
+Send `X-Client-Type: web` and `credentials: "include"` with every request. Korgan then keeps the tokens in cookies that scripts cannot read, and leaves them out of the answer.
 
-```
-                      +-----------------------------+
-                      |       Client Platform       |
-                      +--------------+--------------+
-                                     |
-         +---------------------------+---------------------------+
-         | (Web Browser)             | (Mobile / Native CLI)     | (Real-time Gateway)
-         v                           v                           v
-  [__Host- Cookie]             [Bearer Tokens]             [Ephemeral WS Ticket]
-  - Secure, HttpOnly          - Authorization: Bearer     - 15s expiration
-  - SameSite=Strict           - Stored in Keychain/Keystore - Atomic GETDEL consumption
-  - Zero JS exposure          - Explicit body refresh     - Bypass DB roundtrips
-         |                           |                           |
-         +---------------------------+---------------------------+
-                                     |
-                                     v
-                        +-------------------------+
-                        |      Korgan Engine      |
-                        |      (Axum 0.8)         |
-                        +-------------------------+
-```
+```javascript
+const korgan = "https://id.example.com/api/v1";
 
----
+function call(path, options = {}) {
+  const headers = { "X-Client-Type": "web" };
+  // Only with a body: an empty body announced as JSON gets 400.
+  if (options.body) headers["Content-Type"] = "application/json";
+  return fetch(korgan + path, { ...options, credentials: "include", headers });
+}
 
-## 2. Web Integration (Strict Cookie Mode)
-
-### 2.1 The `X-Client-Type: web` Contract
-When the client passes the `X-Client-Type: web` request header (or lowercase/uppercase equivalents):
-- Korgan issues tokens as `Set-Cookie` response headers:
-  - `__Host-access_token`: Short-lived (default 15 minutes), `Path=/; Secure; HttpOnly; SameSite=Strict` (no `Domain` attribute).
-  - `__Host-refresh_token`: Long-lived (default 30 days), `Path=/; Secure; HttpOnly; SameSite=Strict` (no `Domain` attribute).
-- In `web` (or `cookie_only`) mode, `access_token` and `refresh_token` are intentionally **omitted** from the JSON response payload so web applications rely exclusively on `HttpOnly` cookies to prevent XSS-based token theft.
-
-### 2.2 Primary Login Flow
-```http
-POST /api/v1/auth/login HTTP/1.1
-Host: auth.example.com
-Content-Type: application/json
-X-Client-Type: web
-
-{
-  "email": "user@example.com",
-  "password": "CorrectHorseBatteryStaple123!"
+const response = await call("/auth/login", {
+  method: "POST",
+  body: JSON.stringify({ email, password }),
+});
+const result = await response.json();
+if (result.mfa_ticket) {
+  // ask for the code, then POST { mfa_ticket, code } to /auth/mfa/verify
 }
 ```
 
-**Response (`200 OK`):**
 ```http
 HTTP/1.1 200 OK
-Set-Cookie: __Host-access_token=eyJhbGciOiJFZERTQSI...; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900
-Set-Cookie: __Host-refresh_token=0192a8f0...; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000
+Set-Cookie: __Host-access_token=...; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=900
+Set-Cookie: __Host-refresh_token=...; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=2592000
 Content-Type: application/json
 
-{
-  "token_type": "Bearer",
-  "expires_in": 900,
-  "session_id": "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f"
-}
+{"token_type":"Bearer","expires_in":900,"session_id":"01a29ade-7e5c-71b7-9702-b0d7c0e37350"}
 ```
 
-### 2.3 Transparent Token Refresh
-Because `credentials: "include"` in `fetch` automatically transmits cookies, a web client refreshes sessions with an empty JSON body or no payload:
+When a request gets `401`, refresh once and repeat it. Share the refresh between all callers, because a refresh token works only once:
 
 ```javascript
-// Web frontend token refresh
-const response = await fetch("https://auth.example.com/api/v1/auth/refresh", {
-  method: "POST",
-  headers: {
-    "X-Client-Type": "web"
-  },
-  credentials: "include"
-});
+let refreshing = null;
 
-if (!response.ok) {
-  // Session expired or revoked; redirect to login
-  window.location.href = "/login";
+async function authorizedCall(path, options) {
+  const response = await call(path, options);
+  if (response.status !== 401) return response;
+  refreshing ??= call("/auth/refresh", { method: "POST" }).finally(() => {
+    refreshing = null;
+  });
+  const refreshed = await refreshing;
+  // 409: another tab refreshed at the same moment, its cookies are already in place
+  if (!refreshed.ok && refreshed.status !== 409) {
+    location.href = "/login";
+    return response;
+  }
+  return call(path, options);
 }
 ```
 
-> [WARNING] **CRITICAL ANTI-PATTERN**: Never send `refresh_token` in the JSON body when using `X-Client-Type: web`. Submitting tokens in both cookie and JSON body triggers HTTP `422 Unprocessable Entity` (Ambiguous Token Injection).
+Never put the refresh token into the body here. A body token from a web client gets `422`.
 
----
+Your page must be on the same site as Korgan and listed in `server.cors_allowed_origins`. Cookies need HTTPS.
 
-## 3. Mobile & Native CLI Integration (Bearer Token Mode)
+## 2. Mobile, desktop and command line
 
-Native applications running on mobile or desktop environments must not use cookies, as cookie jars in non-browser environments lack native CSRF protections and standard domain sandboxing.
+Without `X-Client-Type: web`, the tokens are in the answer and no cookies are set:
 
-### 3.1 The `X-Client-Type: mobile` or `X-Client-Type: cli` Contract
-- Korgan will **not** set cookies on responses.
-- The client receives `access_token` and `refresh_token` directly in the JSON response payload.
-- All authenticated API requests require the standard `Authorization: Bearer <access_token>` header.
-- Token refresh requires transmitting the `refresh_token` inside the JSON body.
-
-### 3.2 Primary Login Flow
-```http
-POST /api/v1/auth/login HTTP/1.1
-Host: auth.example.com
-Content-Type: application/json
-X-Client-Type: mobile
-
-{
-  "email": "engineer@example.com",
-  "password": "CorrectHorseBatteryStaple123!"
-}
+```bash
+curl -X POST https://id.example.com/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"correct horse battery staple","device_name":"Ada phone"}'
 ```
 
-**Response (`200 OK`):**
 ```json
 {
-  "access_token": "eyJhbGciOiJFZERTQSI...",
-  "refresh_token": "0192a8f07c1b700080001a2b3c4d5e6f...",
+  "access_token": "eyJ0eXAiOiJhdCtqd3QiLCJhbGciOiJFZERTQSJ9...",
+  "refresh_token": "rg_GmV0JYfDEzxMJIjtSNvoiqAv1TQu875zr_CJPO2Y",
   "token_type": "Bearer",
   "expires_in": 900,
-  "session_id": "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f"
+  "session_id": "01a29ade-7d15-7736-8549-9cc06f8beb22"
 }
 ```
 
-### 3.3 Token Rotation Call
-```http
-POST /api/v1/auth/refresh HTTP/1.1
-Host: auth.example.com
-Content-Type: application/json
-X-Client-Type: mobile
+Store the refresh token in the key store of the platform, for example Keychain or Keystore. Send the access token as `Authorization: Bearer`.
 
-{
-  "refresh_token": "0192a8f07c1b700080001a2b3c4d5e6f..."
-}
-```
+To refresh, send `{"refresh_token": "..."}` to `POST /api/v1/auth/refresh`. The answer has the same form, with a **new** refresh token and a **new** `session_id`. Save the refresh token before you use the new access token. If the connection breaks before the answer arrives, the old token is already used up, and the user has to log in again.
 
-**Response (`200 OK`):**
+## 3. Services that check tokens
+
+Your backend checks access tokens itself. Load the public keys from `https://id.example.com/.well-known/jwks.json`, and accept a token only if all of this holds:
+
+1. The header has `alg` equal to `EdDSA` and `typ` equal to `at+jwt`, and `kid` names a key of the list.
+2. The signature is correct.
+3. `iss` equals `auth.issuer` and `aud` equals `auth.audience`.
+4. `exp` is in the future. Allow at most 60 seconds of difference between the clocks.
+
+Keep the keys for up to an hour, and load them again when a `kid` is unknown.
+
 ```json
 {
-  "access_token": "eyJhbGciOiJFZERTQSI...",
-  "refresh_token": "0192a8f3524b700080009876543210ab...",
-  "token_type": "Bearer",
-  "expires_in": 900,
-  "session_id": "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f"
+  "sub": "01a29ade-7908-7736-bb0f-802e8baab471",
+  "sid": "01a29ade-7d15-7736-8549-9cc06f8beb22",
+  "iss": "https://id.example.com",
+  "aud": "korgan",
+  "exp": 1797895501,
+  "iat": 1797894601,
+  "jti": "01a29ade-7d1f-72c1-8cbd-21169c8e2ede",
+  "auth_time": 1797894602,
+  "amr": ["pwd"]
 }
 ```
 
-Store the newly issued `refresh_token` immediately in your secure key vault and overwrite the previous one.
+| Claim | Use |
+|---|---|
+| `sub` | ID of the user. Store this, not the e-mail address |
+| `sid` | ID of the session. It changes with every refresh |
+| `amr` | How the user logged in: `pwd`, `oauth`, `passkey`, and `mfa` if a second factor was used |
+| `auth_time` | Time of the login. Require a recent one for sensitive actions |
 
----
+**A token that passes these checks can belong to a session that was revoked a moment ago.** It then works at your service until `exp`, 15 minutes at most by default. If that is too long, shorten `auth.access_token_ttl_secs`, or look up the Redis key `korgan:blacklist:session:<sid>`: if it exists, refuse the token. The part before the first colon is `redis.key_prefix`.
 
-## 4. Real-time Gateway Integration (WebSocket Tickets)
+## 4. Realtime gateways
 
-WebSocket connections do not support custom request headers during browser-initiated handshakes (`new WebSocket(url)`). Transmitting long-lived JWTs or refresh tokens in URL query strings exposes credentials to proxy logs, browser histories, and referrer leaks.
+Browsers cannot send headers when they open a WebSocket, and an access token in the address would end up in log files. Use a ticket instead. It works once and for 15 seconds.
 
-Korgan solves this with **RFC-compliant, ephemeral WebSocket tickets**:
-1. Client requests an ephemeral ticket via HTTP POST using its active Bearer token.
-2. Korgan returns a cryptographically random, 15-second ticket stored in Redis.
-3. Client initiates the WebSocket handshake supplying the ticket in query or subprotocol (`ws://gateway?ticket=<TICKET>`).
-4. The Gateway verifies and consumes the ticket against Korgan via atomic `GETDEL`.
-
-```
-[Client]                      [Korgan Auth]              [Real-time Gateway]
-   |                                |                             |
-   | 1. POST /api/v1/auth/ws-ticket |                             |
-   |    (Bearer Access Token)       |                             |
-   |------------------------------->|                             |
-   |                                |                             |
-   | 2. { "ticket": "...", "ttl":15}|                             |
-   |<-------------------------------|                             |
-   |                                                              |
-   | 3. ws://gateway?ticket=<TICKET>                              |
-   |------------------------------------------------------------->|
-   |                                                              |
-   |                                | 4. POST /ws-ticket/verify   |
-   |                                |    { "ticket": "..." }      |
-   |                                |<----------------------------|
-   |                                |                             |
-   |                                | 5. 200 OK (User & Session)  |
-   |                                |    Atomic GETDEL consumed   |
-   |                                |---------------------------->|
-   |                                                              |
-   | 6. WebSocket Connection Established                          |
-   |<============================================================>|
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant K as Korgan
+    participant G as Gateway
+    C->>K: POST /auth/ws-ticket with the access token
+    K-->>C: ticket
+    C->>G: connect with the ticket
+    G->>K: POST /auth/ws-ticket/verify with the gateway secret
+    K-->>G: user, session and role
+    G-->>C: connected
 ```
 
-### 4.1 Step 1: Issue Ticket (Client -> Korgan)
-```http
-POST /api/v1/auth/ws-ticket HTTP/1.1
-Host: auth.example.com
-Authorization: Bearer <ACCESS_TOKEN>
-Content-Type: application/json
-```
+The client gets the ticket right before it connects:
 
-**Response (`200 OK`):**
-```json
-{
-  "ticket": "8f3b9a102c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f",
-  "expires_in": 15
-}
-```
-
-### 4.2 Step 2: Establish Real-time Connection (Client -> Gateway)
 ```javascript
-const ws = new WebSocket(`wss://gateway.example.com/ws?ticket=${ticketData.ticket}`);
+const { ticket } = await (await authorizedCall("/auth/ws-ticket", { method: "POST" })).json();
+const socket = new WebSocket(`wss://realtime.example.com/ws?ticket=${ticket}`);
 ```
 
-### 4.3 Step 3: Verify Ticket (Gateway -> Korgan)
-Your internal gateway (Node.js, Go, Rust, Python) verifies the ticket immediately (sending `X-Gateway-Secret`, which is mandatory when `auth.ws_gateway_secret` is configured in production):
+The gateway checks it exactly once:
 
 ```http
 POST /api/v1/auth/ws-ticket/verify HTTP/1.1
-Host: auth.internal:8080
+Host: korgan.internal:8080
 Content-Type: application/json
-X-Gateway-Secret: <YOUR_GATEWAY_SECRET>
+X-Gateway-Secret: YOUR_GATEWAY_SECRET
 
-{
-  "ticket": "8f3b9a102c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f"
-}
+{"ticket":"TwHFpXogueXhY3ArR6TYtjYuDjItYCEc4FNr5bCekj4"}
 ```
 
-**Response (`200 OK`):**
 ```json
 {
-  "sub": "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f",
-  "sid": "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f",
+  "sub": "01a29ade-7908-7736-bb0f-802e8baab471",
+  "sid": "01a29ade-7ea9-7674-8e82-616762adccfa",
   "role": "user"
 }
 ```
 
-**Security Guarantees:**
-- **Atomic Single-Use**: Consumed immediately via Valkey/Redis `GETDEL`. Any second attempt returns `401 Unauthorized`.
-- **Instant Revocation Check**: Rejects tickets if the underlying user session has been revoked or blacklisted in Redis.
-- **Tight TTL**: Hard 15-second expiration limits exposure window.
+`401` with `AUTH_TOKEN_INVALID` means the ticket is unknown, used, expired, or its session was revoked. `401` with `AUTH_UNAUTHENTICATED` means the gateway secret is wrong. Revoking a session does not close connections that are already open; the gateway has to end them itself, for example by limiting their duration.
 
----
+## 5. Passkeys
 
-## 5. Offline JWKS Verification for Peripheral Microservices
+Both ceremonies have a start and a finish call, and five minutes in between. The browser converts the options and the answer:
 
-Downstream services in your microservice mesh can verify Korgan JWT access tokens locally with zero database roundtrips by fetching public keys from the JWKS endpoint:
-
-`GET /.well-known/jwks.json`
-
-### Example JWKS Output (default `kid` is `"korgan-key-1"`, configurable via `KORGAN__CRYPTO__ED25519_KEY_ID`):
-```json
-{
-  "keys": [
-    {
-      "kty": "OKP",
-      "crv": "Ed25519",
-      "kid": "korgan-key-1",
-      "x": "IFSBy32VLsvjiPTGXm9ph2VZP5r6FjDhPLO303Qtn3M",
-      "use": "sig",
-      "alg": "EdDSA"
-    }
-  ]
-}
+```javascript
+const { challenge_id, options } = await (
+  await authorizedCall("/auth/passkeys/register/start", { method: "POST" })
+).json();
+const credential = await navigator.credentials.create({
+  publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey),
+});
+await authorizedCall("/auth/passkeys/register/finish", {
+  method: "POST",
+  body: JSON.stringify({ challenge_id, credential: credential.toJSON(), name: "My laptop" }),
+});
 ```
 
-### Verification Rules:
-1. Cache the JWKS response with a 1-hour TTL.
-2. Validate the JWT header: `alg` must be `EdDSA` and `crv` must be `Ed25519`.
-3. Assert that `iss` matches `https://auth.example.com` and `aud` contains `korgan` (or configured client audiences).
-4. Assert that `exp > current_timestamp`.
-5. Check if the session ID (`sid`) is listed in your shared Redis blacklist (`blacklist:session:<sid>`) for immediate revocation enforcement.
+To log in, use `/auth/passkeys/login/start`, `navigator.credentials.get()` with `parseRequestOptionsFromJSON`, and `/auth/passkeys/login/finish`. The user does not have to type an address.
+
+Registering needs a login within the last 15 minutes. `webauthn.rp_id` must be the domain of your page or a parent of it. Do not change it later: all registered passkeys would stop working.
+
+## 6. Sign-in with Google, GitHub or Apple
+
+1. Register an application at the provider. The callback address is a page of yours, for example `https://app.example.com/signin/google`.
+2. Set the four `oauth.<provider>` values, or six for Apple, and `enabled = true`. `redirect_uri` must equal the registered address.
+3. When the user clicks, call `GET /api/v1/auth/oauth/google/url` from the browser with `credentials: "include"`. This sets a cookie that the callback needs. Then go to the returned `url`.
+4. The provider sends the user to your page with `code` and `state` in the address. Pass both on, again with cookies:
+
+```javascript
+const response = await call(`/auth/oauth/google/callback${location.search}`);
+```
+
+Apple sends `code` and `state` as a form with `POST`, which a static page cannot read. Let your server answer that request with a page that contains both values, and call `/auth/oauth/apple/callback?code=...&state=...` from there. Do not name Korgan's own address as the return address in a web application: the user would see the JSON answer.
+
+The answer is the same as after a password login, including a possible `mfa_ticket`. The sign-in must finish within ten minutes, and the provider must report a verified e-mail address.
+
+An account with a second factor cannot be linked this way: the answer is `403`, and the user logs in with the password.

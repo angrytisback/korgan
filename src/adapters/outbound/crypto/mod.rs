@@ -2,6 +2,7 @@
 //! AES-256-GCM secret encryption and RFC 6238 TOTP.
 
 pub mod aes;
+/// Argon2id password hashing with a bounded queue.
 pub mod argon2;
 pub mod jwt;
 pub mod passkey;

@@ -84,6 +84,10 @@ pub fn create_hardened_client_builder(allow_http: bool) -> reqwest::ClientBuilde
 
 /// Constructs a hardened [`reqwest::Client`] with strict timeouts, no redirects,
 /// and HTTPS enforcement.
+///
+/// # Errors
+///
+/// Returns [`PortError`] when the TLS backend cannot be initialised.
 pub fn create_hardened_client(
     service_name: &'static str,
     allow_http: bool,
@@ -100,6 +104,10 @@ pub fn create_hardened_client(
 }
 
 /// Reads an HTTP response body with an enforced maximum byte limit to prevent unbounded memory consumption.
+///
+/// # Errors
+///
+/// Returns [`PortError`] when the body is larger than the limit or the connection breaks.
 pub async fn read_response_body_limited(
     service_name: &'static str,
     mut response: reqwest::Response,

@@ -188,55 +188,85 @@ impl From<DeletionScheduledResult> for DeletionScheduledResponse {
 /// Exported session entry in KVKK/GDPR personal data export.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ExportedSessionResponse {
+    /// Session identifier.
     pub id: String,
+    /// Client address the session was started or last refreshed from.
     pub ip_address: String,
+    /// `User-Agent` header of the client.
     pub user_agent: Option<String>,
+    /// Name the client gave to the device.
     pub device_name: Option<String>,
+    /// Ways the user proved their identity, for example `pwd` or `mfa`.
     pub amr: Vec<String>,
+    /// Creation time.
     pub created_at: DateTime<Utc>,
+    /// Time of the last use.
     pub last_active_at: DateTime<Utc>,
+    /// Time the session ends without a refresh.
     pub expires_at: DateTime<Utc>,
+    /// Time the session was ended, `null` while it is active.
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
 /// Exported passkey metadata entry in KVKK/GDPR personal data export.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ExportedPasskeyResponse {
+    /// Passkey identifier.
     pub id: String,
+    /// Name the user gave to the passkey.
     pub name: String,
+    /// Time of the last sign-in with it.
     pub last_used_at: Option<DateTime<Utc>>,
+    /// Creation time.
     pub created_at: DateTime<Utc>,
 }
 
 /// Exported OAuth account link entry in KVKK/GDPR personal data export.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ExportedOAuthAccountResponse {
+    /// Identifier of the link.
     pub id: String,
+    /// External provider: `google`, `github` or `apple`.
     pub provider: String,
+    /// Account identifier at the provider.
     pub provider_user_id: String,
+    /// Time the account was linked.
     pub created_at: DateTime<Utc>,
 }
 
 /// Exported audit log entry in KVKK/GDPR personal data export.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ExportedAuditLogResponse {
+    /// Identifier of the entry.
     pub id: String,
+    /// What happened, for example `login_success`.
     pub event_type: String,
+    /// Outcome: `success`, `failure` or `blocked`.
     pub event_status: String,
+    /// Client address of the request.
     pub actor_ip: Option<String>,
+    /// `User-Agent` header of the request.
     pub user_agent: Option<String>,
+    /// Details of the event.
     pub metadata: serde_json::Value,
+    /// Time of the event.
     pub created_at: DateTime<Utc>,
 }
 
 /// Machine-readable KVKK/GDPR personal data export payload.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct UserDataExportResponse {
+    /// Time of the export.
     pub exported_at: DateTime<Utc>,
+    /// Profile of the account.
     pub profile: UserProfileResponse,
+    /// Sessions, ended ones included.
     pub sessions: Vec<ExportedSessionResponse>,
+    /// Registered passkeys, without key material.
     pub passkeys: Vec<ExportedPasskeyResponse>,
+    /// Linked external accounts.
     pub oauth_accounts: Vec<ExportedOAuthAccountResponse>,
+    /// Security events of the account.
     pub audit_logs: Vec<ExportedAuditLogResponse>,
     /// `true` when the bundle is incomplete because a listing hit the record cap.
     pub truncated: bool,

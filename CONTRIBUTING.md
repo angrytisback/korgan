@@ -1,8 +1,6 @@
 # Contributing to korgan
 
-Thank you for your interest in contributing to `korgan`! We are building an enterprise-grade, zero-trust, open-source Identity and Access Management (IAM) engine in Rust.
-
-To maintain our strict security guarantees, extreme performance, and architectural purity, all contributions must adhere to the engineering standards detailed below.
+Thank you for your interest in contributing to `korgan`! This page describes the rules for code, tests and commits. [Architecture and internals](docs/ARCHITECTURE_AND_INTERNALS.md) explains how the parts work together, with [recipes for common extensions](docs/ARCHITECTURE_AND_INTERNALS.md#11-how-to-extend-it).
 
 ---
 
@@ -10,7 +8,7 @@ To maintain our strict security guarantees, extreme performance, and architectur
 
 `korgan` follows the Ports and Adapters (Hexagonal Architecture) pattern with four concentric layers. Dependencies point strictly inward: `adapters` → `application` → `ports` / `domain`.
 
-> **Strict rule:** the `domain` and `application` layers must not contain any external I/O and must not import `axum`, `sqlx` (or `redis`, `http`). All I/O goes through traits in `ports`, implemented in `adapters`. `scripts/check_boundaries.py` enforces this and fails CI on violations.
+> **Strict rule:** the `domain` and `application` layers must not contain any external I/O and must not import `axum`, `sqlx`, `redis` or `http`, nor `crate::adapters`, `crate::bootstrap` or `crate::config`. All I/O goes through traits in `ports`, implemented in `adapters`. `scripts/check_boundaries.py` enforces this and fails CI on violations.
 
 1. **`src/domain/` (Pure Rust, Zero I/O)**:
    - Contains core domain entities (`User`, `Passkey`, `OAuthAccount`, `Session`, `AuditLog`), Value Objects (`UserId`, `PasskeyId`, `EmailAddress`, `RawPassword`, `PasswordHash`, `Username`), and Domain Errors.
@@ -23,24 +21,24 @@ To maintain our strict security guarantees, extreme performance, and architectur
 
 3. **`src/application/` (Use Cases & Orchestration)**:
    - Implements business workflows and command/query orchestrations.
-   - Dispatches non-blocking background tasks via `EventBus` (e.g., audit logging, welcome/verification emails).
+   - Dispatches non-blocking background tasks via `EventBus` (e.g., audit logging, verification e-mails).
    - **MUST NEVER** import transport, database, or cache crates (`axum`, `http`, `sqlx`, `redis`).
 
 4. **`src/adapters/` (Infrastructure & Delivery)**:
    - **Inbound (`src/adapters/inbound/`)**: Axum HTTP handlers, routing, extractors (`AuthUser`, `ClientMetadata`), middlewares (`RequestIdMiddleware`, `RateLimitMiddleware`, `SecurityHeadersMiddleware`), OpenAPI 3.1 & Scalar specs.
-   - **Outbound (`src/adapters/outbound/`)**: Concrete implementations for PostgreSQL (`sqlx`), Redis (`deadpool-redis`), cryptographic services (Argon2id, Ed25519, AES-256-GCM, WebAuthn FIDO2), OAuth2 providers (Google, GitHub), and email delivery.
+   - **Outbound (`src/adapters/outbound/`)**: Concrete implementations for PostgreSQL (`sqlx`), Redis (`deadpool-redis`), cryptographic services (Argon2id, Ed25519, AES-256-GCM, WebAuthn FIDO2), OAuth2 providers (Google, GitHub, Apple), and email delivery.
 
 ---
 
 ## 2. Hard Engineering Rules & Anti-Patterns
 
 - **Zero `.unwrap()`, `.expect()`, or Indexing Panics in Production Code**:
-  - The compiler enforces `#![deny(clippy::unwrap_used)]` and `#![deny(clippy::expect_used)]`.
+  - Clippy denies `unwrap_used` and `expect_used`, and `scripts/check_boundaries.py` rejects unexplained indexing.
   - Never call `.unwrap()`, `.expect()`, `todo!()`, `unimplemented!()`, or direct slice indexing (e.g. `vec[0]`) in `src/`. Always use safe accessors (`.first()`, `.get()`) and propagate typed errors using `?` mapped to `DomainError`, `AppError`, or `PortError`.
 - **Zero Placeholder or Stubbed Security Code**:
   - Never commit `todo!()`, `unimplemented!()`, `// TODO`, or stubbed security checks in production paths. Every merged function must be complete and properly error-handled.
 - **Strict `unsafe` Policy**:
-  - The codebase enforces `#![forbid(unsafe_code)]` across application and domain code; OS-level process hardening syscalls are isolated in `src/security.rs` with explicit `// SAFETY:` rationales.
+  - `Cargo.toml` sets `unsafe_code = "deny"`. Only `src/security.rs` allows it, for two system calls with a `// SAFETY:` comment each.
 - **Memory Zeroization & Secret Hygiene**:
   - Plaintext passwords, raw TOTP secrets, and private keys must derive `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`.
   - Sensitive strings must be wrapped in `secrecy::SecretString` to guarantee redaction in logs and debug traces. Never commit `.env` files, PEM keys, or hardcoded secrets.
@@ -53,6 +51,8 @@ To maintain our strict security guarantees, extreme performance, and architectur
   - All database primary keys, session IDs, and request correlation IDs must use time-ordered `UUIDv7` (RFC 9562).
 - **RFC 9457 Error Standard**:
   - Every non-2xx HTTP response must return `application/problem+json` matching the RFC 9457 specification.
+- **Documentation**:
+  - A new or changed setting, route, error code, metric or command must be described in `docs/`. `tests/docs_contract.rs` fails if one is missing.
 - **Repository Hygiene**:
   - Do not leave scratch files, audit drafts, or `.bundle` archives in the tracked working tree.
   - See [Coding Standards & Anti-Patterns](docs/CODING_STANDARDS.md) for the full list of engineering rules.
@@ -64,15 +64,20 @@ To maintain our strict security guarantees, extreme performance, and architectur
 We enforce compile-time SQL verification via SQLx macros (`sqlx::query!`, `sqlx::query_as!`). All CI jobs and Docker builds run with `SQLX_OFFLINE=true` without requiring a live database.
 
 When modifying or adding database queries:
+
 1. Never modify existing applied SQL migration files. Introduce schema changes via a new sequentially numbered migration file in `migrations/` (e.g., `migrations/0012_feature.sql`).
 2. Run migrations against a local PostgreSQL 17 test instance:
+
    ```bash
    sqlx migrate run --database-url "postgres://postgres:postgres@localhost:5432/iam_dev"
    ```
+
 3. Update the offline query metadata cache:
+
    ```bash
    cargo sqlx prepare --database-url "postgres://postgres:postgres@localhost:5432/iam_dev" -- --all-targets --all-features
    ```
+
 4. Commit the generated JSON files in `.sqlx/` alongside your code changes.
 
 ---

@@ -105,9 +105,9 @@ These are the release gates; every command must pass before a change lands. Reco
 | Strict Clippy lint | `SQLX_OFFLINE=true cargo clippy --locked --all-targets --all-features -- -D warnings` | **PASS** |
 | Strict Rustdoc build | `SQLX_OFFLINE=true RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps` | **PASS** |
 | Standalone fuzz workspace check | `SQLX_OFFLINE=true cargo check --locked --manifest-path fuzz/Cargo.toml` | **PASS** |
-| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS** (`514 passed; 0 failed; 38 ignored`) |
+| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS**; tests that need a database are reported as ignored |
 | Doctests | `SQLX_OFFLINE=true cargo test --locked --doc` | **PASS** (`0` tests) |
-| Live PostgreSQL 17 + Valkey 8 suite | `make test-real` (`scripts/test-real.sh`) | Requires Docker daemon (`PG 17` + `Valkey 8`); runs the `34` `#[ignore]`d tests (`28` in `real_db`, `6` in `real_redis`) in throwaway containers; `challenger_phase2_empirical` also uses `KORGAN_TEST_DATABASE_URL` when set |
+| Live PostgreSQL 17 + Valkey 8 suite | `make test-real` (`scripts/test-real.sh`) | Requires Docker daemon (`PG 17` + `Valkey 8`); runs all tests including the `#[ignore]`d ones of `real_db` and `real_redis` in throwaway containers; `challenger_phase2_empirical` also uses `KORGAN_TEST_DATABASE_URL` when set |
 
 > **Proxy Sandbox Gotcha:** Loopback `127.0.0.1:0` tests in `http_client`, `oauth::{github,google}`, `e2e_oauth`, and `slowloris` hang or fail if `http_proxy` / `https_proxy` / `HTTP_PROXY` / `HTTPS_PROXY` are exported in the shell. Always unset them when running `cargo test` inside a proxied environment.
 
@@ -119,6 +119,8 @@ These are the release gates; every command must pass before a change lands. Reco
 
 Resolution order in [src/config/mod.rs](../src/config/mod.rs) (`#[serde(deny_unknown_fields)]` on all settings structs):
 `embedded config/default.toml (include_str!)` < `optional KORGAN_CONFIG_FILE` < `process env KORGAN__* & 16 ENV_ALIASES`.
+
+The most important ones follow; [CONFIGURATION.md](CONFIGURATION.md) lists all 107 settings.
 
 | Variable / Alias | Maps To / Purpose | Notes & Constraints |
 |---|---|---|
@@ -158,4 +160,4 @@ Resolution order in [src/config/mod.rs](../src/config/mod.rs) (`#[serde(deny_unk
 3. **Middleware Ordering & Probe Exemptions ([src/adapters/inbound/http/router.rs](../src/adapters/inbound/http/router.rs), ADR 0003):** Keep the 12-layer middleware order intact (`http_metrics` outermost through `RequestBodyLimitLayer` innermost) and keep `/health`, `/health/live`, `/health/ready`, `/metrics` in `HEALTH_METRICS_EXEMPT_PATHS`.
 4. **Secret Zeroization, AAD & Constant-Time Loops:** Keep `ZeroizeOnDrop` + `[REDACTED]` `Debug` on secret DTOs/entities, preserve `KORGAN_PENDING_TOTP_V1\0` / `KORGAN_ACTIVE_TOTP_V1\0` + `user_id` AAD, never short-circuit backup-code (`10` slots) or password-history (`5`) loops, and never omit dummy Argon2id execution on missing/locked/duplicate accounts.
 5. **Immutable Applied Migrations & Dual Lockfiles:** Never edit applied files in `migrations/`; create `migrations/0012_*.sql` and regenerate `.sqlx/query-*.json`. Whenever `Cargo.toml` dependencies change, update both `Cargo.lock` and `fuzz/Cargo.lock`.
-6. **Known Open Code & Config Caveats:** Review [docs/CODEBASE_MAP.md](CODEBASE_MAP.md) §10 before editing passkeys, `UpdateProfileRequest`, Apple OAuth bootstrap wiring, `RetentionGcWorker::run_periodic`, `MailTemplateEngine`, `RedisTokenStore::save_ws_ticket`, `OAuthCallbackUseCase` state burn, or `Verify*Request` DTOs.
+6. **Known Open Code & Config Caveats:** Review [docs/CODEBASE_MAP.md](CODEBASE_MAP.md) §10 before editing passkeys, Apple OAuth bootstrap wiring, `RetentionGcWorker::run_periodic`, `MailTemplateEngine`, `RedisTokenStore::save_ws_ticket`, `OAuthCallbackUseCase` state burn, or `Verify*Request` DTOs.

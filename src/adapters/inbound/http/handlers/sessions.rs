@@ -1,7 +1,7 @@
 //! Session management HTTP handlers.
 //!
 //! * `GET /api/v1/sessions` - list caller's active sessions
-//! * `DELETE /api/v1/sessions/:id` - revoke specific session
+//! * `DELETE /api/v1/sessions/{id}` - revoke specific session
 //! * `DELETE /api/v1/sessions` - revoke all sessions except the current one
 
 use axum::Json;

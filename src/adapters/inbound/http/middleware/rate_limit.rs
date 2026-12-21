@@ -13,9 +13,11 @@ use crate::adapters::inbound::http::extractors::metadata::resolve_client_ip;
 use crate::adapters::inbound::http::state::AppState;
 use crate::ports::cache_keys;
 
-/// Standard rate limit header names.
+/// Header with the number of requests allowed in the window.
 pub static RATELIMIT_LIMIT: HeaderName = HeaderName::from_static("ratelimit-limit");
+/// Header with the number of requests left in the window.
 pub static RATELIMIT_REMAINING: HeaderName = HeaderName::from_static("ratelimit-remaining");
+/// Header with the Unix time at which the window ends.
 pub static RATELIMIT_RESET: HeaderName = HeaderName::from_static("ratelimit-reset");
 
 use super::HEALTH_METRICS_EXEMPT_PATHS;

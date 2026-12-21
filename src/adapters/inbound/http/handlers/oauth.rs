@@ -1,8 +1,8 @@
 //! `OAuth2` external authentication HTTP handlers.
 //!
-//! * `GET /api/v1/auth/oauth/:provider/url` - generate authorization URL with CSRF state
-//! * `GET /api/v1/auth/oauth/:provider/callback` - process OAuth provider redirect callback
-//! * `POST /api/v1/auth/oauth/:provider/callback` - process Apple `form_post` callback
+//! * `GET /api/v1/auth/oauth/{provider}/url` - generate authorization URL with CSRF state
+//! * `GET /api/v1/auth/oauth/{provider}/callback` - process OAuth provider redirect callback
+//! * `POST /api/v1/auth/oauth/{provider}/callback` - process Apple `form_post` callback
 
 use axum::Json;
 use axum::extract::{Form, Path, Query, State};

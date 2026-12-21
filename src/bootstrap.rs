@@ -62,19 +62,25 @@ pub enum BootstrapError {
     /// Selected mail provider is not implemented.
     #[error("unsupported mail provider '{provider}': {reason}")]
     UnsupportedMailProvider {
+        /// Name of the provider.
         provider: &'static str,
+        /// Why it cannot be used.
         reason: &'static str,
     },
     /// Required mail provider configuration is missing.
     #[error("incomplete mail configuration for provider '{provider}': missing {missing}")]
     MissingMailConfiguration {
+        /// Name of the provider.
         provider: &'static str,
+        /// The absent setting.
         missing: &'static str,
     },
     /// Required OAuth2 provider configuration is missing while enabled.
     #[error("incomplete OAuth configuration for enabled provider '{provider}': missing {missing}")]
     MissingOAuthConfiguration {
+        /// Name of the provider.
         provider: &'static str,
+        /// The absent setting.
         missing: &'static str,
     },
     /// Invalid retired Ed25519 verifying key configuration.
@@ -411,6 +417,10 @@ pub fn build_state(settings: Arc<Settings>) -> Result<(AppState, EventWorker), B
 ///
 /// Honors every pool-related key: size bounds, acquire/idle timeouts and the
 /// server-side `statement_timeout`.
+///
+/// # Errors
+///
+/// Returns [`BootError`] when the database URL cannot be parsed.
 pub fn build_pg_pool(settings: &Settings) -> Result<sqlx::PgPool, BootError> {
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -431,6 +441,10 @@ pub fn build_pg_pool(settings: &Settings) -> Result<sqlx::PgPool, BootError> {
 
 /// Builds the Redis pool with a bounded size and bounded waits, so a Redis
 /// stall fails fast (fail-closed) instead of queueing requests indefinitely.
+///
+/// # Errors
+///
+/// Returns [`BootError`] when the Redis URL or the pool settings are invalid.
 pub fn build_redis_pool(settings: &Settings) -> Result<deadpool_redis::Pool, BootError> {
     // Used by the `rediss://` connector, which panics when it has to choose between the two
     // providers in the dependency tree. An error only means one is installed already.

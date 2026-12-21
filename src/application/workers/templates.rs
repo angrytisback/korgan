@@ -74,9 +74,13 @@ impl MailTemplateKind {
 /// Rendered transactional e-mail content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedMail {
+    /// Subject line.
     pub subject: String,
+    /// Plain text part.
     pub text: String,
+    /// HTML part.
     pub html: String,
+    /// Kind of mail, used as a metric and log label.
     pub kind: &'static str,
 }
 

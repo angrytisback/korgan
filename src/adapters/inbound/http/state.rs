@@ -60,12 +60,16 @@ pub struct AppStateInner {
     pub(crate) settings: Arc<Settings>,
 
     // Outbound Port Interfaces
+    /// Accounts.
     pub user_repo: Arc<dyn UserRepository>,
+    /// Sessions.
     pub session_repo: Arc<dyn SessionRepository>,
     pub(crate) audit_repo: Arc<dyn AuditLogRepository>,
     pub(crate) passkey_repo: Arc<dyn PasskeyRepository>,
+    /// Single-use tokens and the session blacklist.
     pub token_store: Arc<dyn TokenStore>,
     pub(crate) rate_limiter: Arc<dyn RateLimiterPort>,
+    /// Password hashing.
     pub password_hasher: Arc<dyn PasswordHasher>,
     pub(crate) token_signer: Arc<dyn TokenSigner>,
 
@@ -102,11 +106,15 @@ pub struct AppStateInner {
     pub(crate) unban_user_use_case: UnbanUserUseCase,
     pub(crate) issue_ws_ticket_use_case: IssueWsTicketUseCase,
     pub(crate) verify_ws_ticket_use_case: VerifyWsTicketUseCase,
+    /// Creates the first superadmin (CLI).
     pub bootstrap_use_case: BootstrapSuperadminUseCase,
+    /// Verifies the audit log chain (CLI).
     pub verify_audit_chain_use_case: VerifyAuditChainUseCase,
+    /// Clears a login lockout (CLI).
     pub unlock_user_use_case: UnlockUserUseCase,
 
     // Database & Cache Pools (used for health & readiness probes)
+    /// PostgreSQL connections.
     pub pg_pool: sqlx::PgPool,
     pub(crate) redis_pool: deadpool_redis::Pool,
 }

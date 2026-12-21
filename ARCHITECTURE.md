@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — System Architecture & Cryptographic Data Flow
 
-Korgan is engineered as a standalone, high-throughput Identity and Access Management (IAM) core. It combines stateless asymmetric token verification for downstream microservices with stateful, centrally revocable session families.
+Korgan is a standalone identity and access management (IAM) service. Other services check its signed access tokens without calling it, while Korgan itself can revoke every session centrally. This page is the overview; [architecture and internals](docs/ARCHITECTURE_AND_INTERNALS.md) goes into detail.
 
 ---
 
@@ -9,14 +9,16 @@ Korgan is engineered as a standalone, high-throughput Identity and Access Manage
 Korgan supports two primary production deployment models without code changes:
 
 ### A. Single-Node Self-Hosted (Standalone / Edge)
-* **Topology:** Single Korgan `distroless` container (~18 MB binary) paired with local PostgreSQL 16+ and Redis 7+ instances behind a TLS-terminating reverse proxy (Nginx / Caddy / Cloudflare Tunnel).
-* **Characteristics:** Sub-20MB idle RAM footprint, instant cold start, embedded SQLx database migrations executed automatically at boot.
+
+* **Topology:** Single Korgan `distroless` container (~18 MB binary) paired with local PostgreSQL 17 and Valkey 8 (or Redis 6.2+) instances behind a TLS-terminating reverse proxy (Nginx / Caddy / Cloudflare Tunnel).
+* **Characteristics:** About 19 MB of memory when idle, no runtime to install, database migrations applied automatically at start.
 
 ### B. High-Availability Distributed Cluster (Enterprise / Multi-Service)
-* **Topology:** Horizontally scaled stateless Korgan API pods behind an L7 Load Balancer, connected to a Primary/Replica PostgreSQL cluster and a Redis Sentinel/Cluster setup.
+
+* **Topology:** Horizontally scaled stateless Korgan API pods behind an L7 Load Balancer, connected to the primary of a PostgreSQL cluster and to one Redis endpoint. Korgan does not speak the Sentinel or Cluster protocol, so a replicated Redis needs a stable address in front of it.
 * **Characteristics:**
   * Downstream microservices verify Ed25519 Access Tokens locally using public keys fetched from `GET /.well-known/jwks.json` with zero network hops to Korgan.
-  * Global session revocation and rate limiting synchronize instantaneously across all nodes via Redis.
+  * Global session revocation and rate limiting apply to all nodes, because every node asks the same Redis.
 
 ---
 
@@ -52,7 +54,7 @@ Korgan supports two primary production deployment models without code changes:
 ## 3. Technology Stack & Cryptographic Primitives
 
 * **Language & Runtime:** Rust 2024 Edition (`rust-version = "1.94"`), asynchronous Tokio runtime, Axum HTTP framework.
-* **Persistence & Caching:** PostgreSQL 16+ via `sqlx` (compile-time checked queries with `SQLX_OFFLINE=true` and embedded migrations) and Redis 7+ via `deadpool-redis` (fail-closed architecture, `EVALSHA` script caching, native `GETDEL`/`SET NX EX`, and pipelined batch blacklisting with exponential backoff).
+* **Persistence & Caching:** PostgreSQL 17 via `sqlx` (compile-time checked queries with `SQLX_OFFLINE=true` and embedded migrations) and Valkey 8 or Redis 6.2+ via `deadpool-redis` (fail-closed architecture, `EVALSHA` script caching, native `GETDEL`/`SET NX EX`, and pipelined batch blacklisting with exponential backoff).
 * **Cryptography:** `ed25519-dalek` (EdDSA RFC 9068 access tokens), `argon2` (Argon2id with bounded Tokio semaphore and 3-second overload timeout), `aes-gcm` (AES-256-GCM with 12-byte random nonces and `key_id` versioning for TOTP secrets at rest), `webauthn-rs` (FIDO2/Passkeys), `totp-rs` (RFC 6238), `zeroize` & `secrecy` (memory sanitization).
 * **OS-Level Memory Hardening:** Process hardening (`RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`) executes before network socket binding.
 
@@ -77,7 +79,7 @@ Korgan supports two primary production deployment models without code changes:
 
 ## 5. Error Response Contract (RFC 9457)
 
-All non-2xx HTTP responses return `Content-Type: application/problem+json` conforming to RFC 9457 Problem Details, with internal database or library errors sanitized and correlated via `instance` (`RequestId`):
+All non-2xx HTTP responses return `Content-Type: application/problem+json` conforming to RFC 9457 Problem Details, with internal database or library errors sanitized and correlated via `instance` (`RequestId`). An `errors` list is added only when single fields were rejected; the [API reference](docs/API_REFERENCE.md#errors) lists all codes:
 
 ```json
 {
@@ -87,13 +89,7 @@ All non-2xx HTTP responses return `Content-Type: application/problem+json` confo
   "detail": "The provided refresh token has already been rotated. For your security, the entire session family has been revoked.",
   "instance": "urn:uuid:0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f",
   "code": "AUTH_TOKEN_REUSE_DETECTED",
-  "timestamp": "2026-10-20T11:20:00Z",
-  "errors": [
-    {
-      "field": "refresh_token",
-      "reason": "Token was already consumed at 2026-10-20T11:18:12Z"
-    }
-  ]
+  "timestamp": "2026-10-20T11:20:00Z"
 }
 ```
 
@@ -149,4 +145,3 @@ One-shot CLI subcommands (`bootstrap`, `audit verify`, `user unlock`) share step
 | One database round trip to authenticate | `SessionRepository::find_with_owner` | ADR 0012 |
 
 All decisions are indexed in [`docs/adr/README.md`](docs/adr/README.md).
-

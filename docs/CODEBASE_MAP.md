@@ -15,7 +15,7 @@
   - `clippy.unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro` = `"deny"`; `print_stdout`, `print_stderr` = `"warn"` (narrow exemption on [src/main.rs](../src/main.rs)).
   - Release profile: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`.
 - **Automated Boundary Gate:** `python3 scripts/check_boundaries.py` verifies:
-  1. No `axum`, `sqlx`, `redis`, `deadpool_redis`, `http::`, `reqwest`, `lettre`, or `tower` references in `src/domain/`, `src/application/`, or `src/ports/`.
+  1. No `axum`, `sqlx`, `redis`, `deadpool_redis`, `http::`, `reqwest`, `lettre`, `tower`, `crate::adapters`, `crate::bootstrap` or `crate::config` references in `src/domain/`, `src/application/`, or `src/ports/`.
   2. Zero `.unwrap()`, `.expect(`, `todo!(`, or `unimplemented!(` in `src/` production code.
   3. Zero direct indexing/slicing (`ident[...]`, `)[`, `][`) in `src/` production code without `// index-ok: <reason>`.
 - **Database Compilation Mode:** `SQLX_OFFLINE=true` (set in [Makefile](../Makefile) and CI) builds against checked-in query metadata in `.sqlx/query-*.json`.
@@ -76,7 +76,7 @@ src/
         └── redis/                   # rate_limiter.rs (SLIDING_WINDOW_LUA), token_store.rs (GETDEL / MULTI-EXEC)
 
 migrations/                          # 0001..0011 embedded SQLx migrations
-tests/                               # 25 integration/E2E/hardening/challenger/live-infra test suites
+tests/                               # 26 integration/E2E/hardening/challenger/live-infra/documentation test suites
 fuzz/                                # 5 libFuzzer targets: base32_roundtrip, client_metadata, jwt_verify, pending_totp_open, value_objects
 scripts/                             # check_boundaries.py, test-real.sh, loadtest.py
 config/                              # default.toml (compile-time embedded), nginx/korgan.conf
@@ -289,12 +289,13 @@ Executed **outermost to innermost** (requests hit layer 1 first):
 | When You Change... | Also Update / Verify In Lockstep |
 |---|---|
 | Any `sqlx::query!` / `sqlx::query_as!` or migration | Update `.sqlx/` (`cargo sqlx prepare -- --all-targets`) & verify `SQLX_OFFLINE=true cargo check --locked --all-targets`; never alter applied migrations |
-| HTTP route, extractor, status, or DTO schema | [router.rs](../src/adapters/inbound/http/router.rs), handler `#[utoipa::path]`, [openapi.rs](../src/adapters/inbound/http/openapi.rs), [README.md](../README.md) §6 |
+| HTTP route, extractor, status, or DTO schema | [router.rs](../src/adapters/inbound/http/router.rs), handler `#[utoipa::path]`, [openapi.rs](../src/adapters/inbound/http/openapi.rs), [docs/API_REFERENCE.md](API_REFERENCE.md) (checked by `tests/docs_contract.rs`) |
 | Auth cookies (`__Host-*`) or CSRF exemptions | [handlers/auth.rs](../src/adapters/inbound/http/handlers/auth.rs), [handlers/oauth.rs](../src/adapters/inbound/http/handlers/oauth.rs), [extractors/auth.rs](../src/adapters/inbound/http/extractors/auth.rs), [middleware/origin.rs](../src/adapters/inbound/http/middleware/origin.rs), [docs/INTEGRATION_GUIDE.md](INTEGRATION_GUIDE.md) |
 | Audit log hash format or timestamp precision | [domain/entities/audit.rs](../src/domain/entities/audit.rs), [postgres/audit_repository.rs](../src/adapters/outbound/postgres/audit_repository.rs), [use_cases/admin/verify_audit.rs](../src/application/use_cases/admin/verify_audit.rs) |
 | Redis key format or TTL | [ports/cache_keys.rs](../src/ports/cache_keys.rs) (and migrate/coordinate any active keys listed in §5) |
 | Dependencies (`Cargo.toml`) or Rust MSRV | Keep `Cargo.lock` + `fuzz/Cargo.lock` synced (`cargo audit` checks both); sync MSRV across [Cargo.toml](../Cargo.toml), [rust-toolchain.toml](../rust-toolchain.toml), [Makefile](../Makefile), [.github/workflows/ci.yml](../.github/workflows/ci.yml), [deny.toml](../deny.toml), [.cargo/audit.toml](../.cargo/audit.toml) |
-| Config keys, defaults, or `ENV_ALIASES` | [config/default.toml](../config/default.toml), [src/config/mod.rs](../src/config/mod.rs), [src/config/validate.rs](../src/config/validate.rs), [.env.example](../.env.example), [docs/PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) |
+| Config keys, defaults, or `ENV_ALIASES` | [config/default.toml](../config/default.toml), [src/config/mod.rs](../src/config/mod.rs), [src/config/validate.rs](../src/config/validate.rs), [.env.example](../.env.example), [docs/CONFIGURATION.md](CONFIGURATION.md) (checked by `tests/docs_contract.rs`), [docs/PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) |
+| Metric or CLI command | [docs/ARCHITECTURE_AND_INTERNALS.md](ARCHITECTURE_AND_INTERNALS.md) §8, [docs/USER_AND_INTEGRATION_GUIDE.md](USER_AND_INTEGRATION_GUIDE.md) (checked by `tests/docs_contract.rs`) |
 | Structural edits (add/rename/move/delete file, route, CLI subcommand, env var) | Update `docs/CODEBASE_MAP.md` (§2, §4, §11, §12 as affected) before finishing |
 | Test secrets / fixture keys | [.gitleaks.toml](../.gitleaks.toml) allowlist if CI `gitleaks` scans test fixtures |
 
@@ -310,7 +311,7 @@ Executed **outermost to innermost** (requests hit layer 1 first):
 | Strict docs build | `SQLX_OFFLINE=true RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps` | PASS |
 | Fuzz crate check | `SQLX_OFFLINE=true cargo check --locked --manifest-path fuzz/Cargo.toml` | PASS |
 | Doctests | `SQLX_OFFLINE=true cargo test --locked --doc` | PASS (`0` tests) |
-| Offline unit + E2E tests | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` (or `make test`) | `514 passed, 0 failed, 38 ignored` via in-memory doubles; **requires direct `127.0.0.1` loopback** (fails/hangs if HTTP proxy env vars are active) |
+| Offline unit + E2E tests | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` (or `make test`) | PASS via in-memory doubles; tests that need a database are reported as ignored; **requires direct `127.0.0.1` loopback** (fails/hangs if HTTP proxy env vars are active) |
 | Live PostgreSQL 17 + Valkey 8 tests | `make test-real` ([scripts/test-real.sh](../scripts/test-real.sh)) | Note: `tests/real_db.rs` creates ephemeral `korgan_test_<uuid>` DBs; `tests/challenger_phase2_empirical.rs` expects `KORGAN_TEST_DATABASE_URL` pre-migrated |
 | Full local CI bundle | `make check` / `make ci` | Runs fmt, lint, boundaries, doc, test, audit, deny, msrv |
 
@@ -359,7 +360,7 @@ These behaviors are tracked as known issues (resolved items are marked **Fixed**
 
 ---
 
-## 12. Complete File Registry (255 In-Scope Tracked Files)
+## 12. Complete File Registry (264 In-Scope Tracked Files)
 
 Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.lock`, `fuzz/Cargo.lock`, and `20` `.sqlx/query-*.json` metadata files.
 
@@ -368,7 +369,7 @@ Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.
 | `.cargo/audit.toml` | cargo-audit advisory ignore policy | ignore list (`RUSTSEC-2026-0459`, `RUSTSEC-2026-0543`) | `Cargo.lock`, `fuzz/Cargo.lock`, `deny.toml`, `.github/workflows/security.yml` | Matches ignored advisories in `deny.toml` and `security.yml` (unused SQLite WAL & chrono) |
 | `.dockerignore` | Docker build context exclusion filter | Ignored paths (`target/`, `.git/`, `.env*`, keys/certs, `docs/`) | `Dockerfile`, `docker-compose.yml` | Keeps `.env.example` included; excludes `.env` and key material |
 | `.editorconfig` | Cross-editor formatting defaults | Charset UTF-8, LF endings, 4/2-space & tab rules | `Makefile`, `rust-toolchain.toml` | `Makefile` uses tabs; YAML/TOML/JSON/MD use 2 spaces |
-| `.env.example` | Documented environment variable template | `DATABASE_URL`, `REDIS_URL`, `KORGAN__*` & short aliases | `src/config/mod.rs`, `config/default.toml`, `docker-compose.yml` | Omits a few optional keys present in `config/default.toml` (`server.expose_docs`, `crypto.ed25519_key_id`, `database.statement_timeout_secs`, per-endpoint rate limits) |
+| `.env.example` | Documented environment variable template | `DATABASE_URL`, `REDIS_URL`, `KORGAN__*` & short aliases | `src/config/mod.rs`, `config/default.toml`, `docker-compose.yml`, `tests/docs_contract.rs` | Names every setting; optional ones are commented out with their default |
 | `.gitattributes` | Git line-ending and diff classification | LF normalization, `linguist-generated=true` for lockfiles/`.sqlx/*.json` | `Cargo.lock`, `fuzz/Cargo.lock`, `.sqlx/` | Must stay clean UTF-8/LF for shell scripts |
 | `.github/CODEOWNERS` | GitHub code review ownership rules | `@angrytisback` global + critical security/DB/CI globs | `.github/PULL_REQUEST_TEMPLATE.md` | Protects crypto, domain, migrations, `.sqlx/`, `.github/`, `Dockerfile` |
 | `.github/ISSUE_TEMPLATE/bug_report.yml` | GitHub issue routing, CodeQL filter, or security PGP key | Bug report template linking SECURITY.md | `SECURITY.md`, `.github/workflows/security.yml` | Blank issues disabled; CodeQL excludes `tests/`, `fuzz/`, `benches/` |
@@ -392,19 +393,24 @@ Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.
 | `Dockerfile` | Multi-stage static musl OCI container build | `rust:alpine` builder -> `distroless/static-debian12:nonroot` | `Cargo.toml`, `Cargo.lock`, `.sqlx/`, `config/`, `migrations/`, `.dockerignore` | Builds with `SQLX_OFFLINE=true`, `OPENSSL_STATIC=true`; runs as `USER 65532:65532` |
 | `LICENSE` | GNU AGPLv3 full license text | `AGPL-3.0-only` legal terms | `Cargo.toml`, `deny.toml`, `README.md` | Declared SPDX in `Cargo.toml` and allowed in `deny.toml` |
 | `Makefile` | Developer and local CI task runner | `SQLX_OFFLINE=true`, `MSRV=1.94`, `test`, `test-real`, `lint`, `boundaries`, `audit`, `check`, `ci` | `Cargo.toml`, `scripts/check_boundaries.py`, `scripts/test-real.sh`, `.github/workflows/ci.yml` | `make test` fails on loopback HTTP tests if `HTTP_PROXY`/`HTTPS_PROXY` is set |
-| `README.md` | Public project overview, quickstart & endpoint table | §1–§10 specs, §6 HTTP endpoint matrix, §7 CLI guide, §8 verification gates, §9 docs links | `docs/CODEBASE_MAP.md`, `docs/PROJECT_OVERVIEW.md`, `src/adapters/inbound/http/router.rs`, `Cargo.toml` | Keep §6 endpoints synced with `router.rs`/`openapi.rs`; release verify uses `v0.26.3` binary tag |
+| `README.md` | Public project overview & quickstart | Quick Start, release verification, documentation index, standards and threat tables | `docs/USER_AND_INTEGRATION_GUIDE.md`, `docs/API_REFERENCE.md`, `Cargo.toml` | State only measured or tested claims; routes live in `docs/API_REFERENCE.md` |
 | `SECURITY.md` | Vulnerability disclosure & security policy | Supported versions (`main`, `0.26.x`), PGP fingerprint, SLA timelines | `.github/pgp-public-key.asc`, `.github/ISSUE_TEMPLATE/config.yml` | Route vulnerability disclosures privately rather than public issues |
 | `config/default.toml` | Compile-time embedded default configuration | `[server]`, `[telemetry]`, `[database]`, `[redis]`, `[crypto]`, `[auth]`, `[mail]`, `[hibp]`, `[workers]`, `[rate_limit]`, `[oauth]`, `[webauthn]` | `src/config/mod.rs`, `src/config/validate.rs`, `.env.example` | Compiled via `include_str!`; test Ed25519/AES keys & `hibp.fail_open=true` are rejected in `production` |
 | `config/nginx/korgan.conf` | Reference hardened Nginx reverse-proxy config | TLS 1.2/1.3, Slowloris timeouts, `set_real_ip_from`, `/metrics` & `/ws-ticket/verify` IP allowlists | `docs/INFRASTRUCTURE.md`, `src/adapters/inbound/http/extractors/metadata.rs` | Sets `Content-Security-Policy` at proxy layer (conflicts with `/docs` Scalar UI if forced) |
 | `deny.toml` | cargo-deny license, advisory & source policy | 13 allowed SPDX licenses, ignores `RUSTSEC-2026-0543`, denies unknown registries/git | `Cargo.toml`, `Cargo.lock`, `.cargo/audit.toml`, `.github/workflows/security.yml` | Note `OpenSSL` license is excluded; revisit `RUSTSEC-2026-0543` ignore by `2027-03-01` |
 | `docker-compose.yml` | Local Postgres 17, Valkey 8 & Mailpit stack | `postgres:17-alpine`, `valkey:8-alpine`, `axllent/mailpit`, optional hardened `app` profile | `.env.example`, `Dockerfile`, `config/default.toml` | `app` service runs read-only rootfs with `cap_drop: ALL` |
+| `docs/API_REFERENCE.md` | Reference of the HTTP API | 37 operations, fields, errors, conventions | `src/adapters/inbound/http/openapi.rs`, `tests/docs_contract.rs` | Operations and error codes must equal the OpenAPI document and `error.rs` |
+| `docs/ARCHITECTURE_AND_INTERNALS.md` | Internals for developers | Components, flows, state machines, metrics, `unsafe` list, extension recipes | `ARCHITECTURE.md`, `docs/adr/README.md`, `tests/docs_contract.rs` | Every metric must be listed in §8 |
 | `docs/CODEBASE_MAP.md` | Exhaustive codebase atlas, routing table & 100% file registry | §1–§12 modules, 35 use cases, HTTP/PG/Redis tables, caveats, routing, file registry | `docs/PROJECT_OVERVIEW.md`, `README.md`, `CONTRIBUTING.md` | Update whenever files, endpoints, CLI commands, or env vars change |
 | `docs/CODING_STANDARDS.md` | Engineering documentation (CODING_STANDARDS.md) | Hexagonal isolation, dual-mode cookies, zeroize/redaction, SQLx offline, forbidden anti-patterns | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
+| `docs/CONFIGURATION.md` | Reference of all settings | 107 settings, 16 short names, production rules, key rotation, fixed limits | `config/default.toml`, `src/config/mod.rs`, `src/config/validate.rs`, `tests/docs_contract.rs` | Keys and defaults must equal the program |
+| `docs/GLOSSARY.md` | Terms used in docs and code | Alphabetical table | `docs/USER_AND_INTEGRATION_GUIDE.md` | Add new terms here instead of explaining them twice |
 | `docs/INFRASTRUCTURE.md` | Engineering documentation (INFRASTRUCTURE.md) | Nginx proxy, PG 17 WAL/pgBackRest PITR runbook, pools, workers, RED metrics, shutdown, MSRV | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
 | `docs/INTEGRATION_GUIDE.md` | Engineering documentation (INTEGRATION_GUIDE.md) | Web __Host- cookies, Mobile/CLI Bearer, WebSocket 15s tickets, offline JWKS verification | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
 | `docs/LOAD_TESTING.md` | Engineering documentation (LOAD_TESTING.md) | Before/after audit outbox benchmarks (~80% loss -> 0% loss) & bench_audit_paths measurements | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
 | `docs/PROJECT_OVERVIEW.md` | Canonical system mission, architecture flows, `config` or `CLI` reference & invariants guide | Mission/non-goals, 4 Mermaid flows, verified commands, env/CLI tables, gotchas catalog | `docs/CODEBASE_MAP.md`, `ARCHITECTURE.md`, `README.md` | Keep synchronized with `docs/CODEBASE_MAP.md` whenever architecture, config, CLI, or invariants change |
 | `docs/TROUBLESHOOTING.md` | Engineering documentation (TROUBLESHOOTING.md) | 8 incident runbooks (422 ambiguous refresh, 403 step-up, 401 WS ticket, SameSite, skew, 503, 409, reuse) | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
+| `docs/USER_AND_INTEGRATION_GUIDE.md` | Guide for operators and integrators | Install, first steps, production, CLI, upgrade, problems | `docs/INTEGRATION_GUIDE.md`, `docs/CONFIGURATION.md`, `src/adapters/inbound/cli/args.rs`, `tests/docs_contract.rs` | Every CLI command must be listed; quote real error messages |
 | `docs/VISION.md` | Engineering documentation (VISION.md) | Project vision, NIST SP 800-63B, OWASP ASVS v4.0.3, RFC 9562/9457/9068/6238, distribution models | `README.md`, `docs/PROJECT_OVERVIEW.md`, `docs/CODEBASE_MAP.md` | Keep consistent with implemented runtime contracts & `docs/CODEBASE_MAP.md` |
 | `docs/adr/0001-event-delivery-and-mail-isolation.md` | Architecture Decision Record | ADR 0001: isolate bounded mail JoinSet (8/256/15s) from audit persistence | `ARCHITECTURE.md`, `docs/PROJECT_OVERVIEW.md` | Accepted immutable architectural decision |
 | `docs/adr/0002-operational-config-wiring.md` | Architecture Decision Record | ADR 0002: wire DB/Redis pools, statement_timeout, [workers], login IP budget | `ARCHITECTURE.md`, `docs/PROJECT_OVERVIEW.md` | Accepted immutable architectural decision |
@@ -606,6 +612,7 @@ Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.
 | `tests/challenger_phase2_empirical.rs` | Automated test suite | Audit delimiter/domain isolation, dummy-hash parity, plus non-ignored live PG trigger tests | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Non-`#[ignore]`d live PG checks skip when `KORGAN_TEST_DATABASE_URL` unset, expect pre-migrated DB if set |
 | `tests/challenger_stress_concurrency_ledger.rs` | Automated test suite | 30-way refresh CAS race, 9s/11s grace boundary, 100-task audit chain concurrency | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/cli_audit_verify.rs` | Automated test suite | CLI audit verify, bootstrap & user unlock tests | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
+| `tests/docs_contract.rs` | Compares the reference docs with the program | Settings, defaults, env template, operations, error codes, metrics, commands | `docs/*.md`, `.env.example`, `config/default.toml`, `src/adapters/inbound/http/openapi.rs` | Fix the documentation, not the test, when it fails |
 | `tests/e2e_admin.rs` | Automated test suite | E2E HTTP RBAC & admin list/ban/unban flow | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/e2e_behavioral_invariants.rs` | Automated test suite | 4-tier E2E behavioral invariants across auth, MFA, passkeys, sessions, RFC 9457, StepUp, CAS races | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/e2e_flow.rs` | Automated test suite | Full IAM lifecycle E2E: register/verify/login/MFA/refresh/grace/replay/disable | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |

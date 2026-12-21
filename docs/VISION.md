@@ -3,12 +3,12 @@
 ## 1. Project Identity & Vision
 
 This project is an enterprise-grade, open-source, self-hosted **Identity and Access Management (IAM) & User Management API** written in **Rust**.
-Our vision is to provide developers with a zero-compromise, drop-in authentication and user management engine that matches the security, session visibility, and reliability of platforms like Discord, Instagram, and GitHub, while distributing as a single static binary (<15 MB) or a minimal `scratch`/`distroless` container.
+Our vision is to provide developers with a zero-compromise, drop-in authentication and user management engine with the session control that users know from large platforms, distributed as a single static binary (about 18 MB) or a minimal `scratch`/`distroless` container.
 
 ## 2. Core Mission
 
 1. **Security by Default:** Implement defense-in-depth cryptography and battle-tested authentication flows without requiring developers to be security experts.
-2. **Extreme Performance & Low Footprint:** Leverage Rust's zero-cost abstractions and async runtime (`Tokio` + `Axum`) to handle tens of thousands of requests per second with minimal memory overhead and zero Garbage Collection pauses.
+2. **Extreme Performance & Low Footprint:** Leverage Rust's zero-cost abstractions and async runtime (`Tokio` + `Axum`) to serve many requests with little memory and without garbage-collection pauses.
 3. **Developer Experience (DX) First:** Provide out-of-the-box OpenAPI 3.1 specifications, embedded interactive Scalar documentation (`/docs`), deterministic error structures, and pluggable providers configurable purely via environment variables or `config.toml`.
 4. **Stateful Control with Stateless Speed:** Combine short-lived asymmetric JWT Access Tokens (`EdDSA / Ed25519`) with stateful, rotating Opaque Refresh Tokens to grant instant session revocation and device management.
 

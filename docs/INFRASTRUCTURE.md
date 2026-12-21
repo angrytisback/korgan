@@ -18,7 +18,7 @@ The production reverse proxy configuration is located at `config/nginx/korgan.co
 - **Zero-Trust Headers**: Enforces strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and restrictive `Permissions-Policy`.
 
 ### 1.3 Adaptive Rate Limiting
-- **Authentication Limiting (`korgan_auth_limit`)**: Keyed by client IP (`$binary_remote_addr`) at `5r/s` (`burst=10 nodelay`) on `/api/v1/auth/(login|register|password/reset|mfa/verify|ws-ticket)`.
+- **Authentication Limiting (`korgan_auth_limit`)**: Keyed by client IP (`$binary_remote_addr`) at `5r/s` (`burst=10 nodelay`) on login, registration, `mfa/verify`, `ws-ticket` and the three `/api/v1/password` routes.
 - **API Limiting (`korgan_ip_limit`)**: `20r/s` (`burst=30 nodelay`) for general API endpoints.
 
 ### 1.4 Prometheus Telemetry & Gateway Isolation
@@ -36,11 +36,11 @@ The production reverse proxy configuration is located at `config/nginx/korgan.co
 
 ## 2. PostgreSQL 17 Continuous Archiving & PITR Strategy
 
-Korgan relies on PostgreSQL 17 as its primary source of truth, enforcing cryptographically chained audit logs, user identities, sessions, and passkey credentials.
+Korgan relies on PostgreSQL 17 as its primary source of truth, which holds the audit chain, accounts, sessions and passkeys.
 
 ### 2.1 Objectives & Service Level Indicators
-- **RPO (Recovery Point Objective)**: **< 1 minute** (maximum data loss window via continuous WAL streaming/archiving).
-- **RTO (Recovery Time Objective)**: **< 15 minutes** (duration from disaster declaration to restored service).
+- **RPO (Recovery Point Objective)**: at most **5 minutes** with the settings below, because `archive_timeout = 300` closes a WAL segment at least that often. For less, add streaming replication or lower the value.
+- **RTO (Recovery Time Objective)**: depends on the size of the database and the speed of the storage. Rehearse the runbook in 2.6 and write down your own time.
 
 ---
 

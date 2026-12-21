@@ -95,6 +95,7 @@ impl From<&[u8]> for AesNonce {
     }
 }
 
+/// Confirmed TOTP enrolment of an account: the encrypted secret and the hashed backup codes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserMfa {
     /// Owner user identifier.
