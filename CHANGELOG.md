@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo-deny`.
 
 ### Fixed
+- Stopping no longer sends queued e-mails one after the other without a time limit. Audit entries are
+  written first, the e-mails go out in parallel for at most 15 seconds, and unsent ones are counted
+  in `korgan_events_dropped_total{kind="mail",reason="shutdown"}`.
 - Passkeys are now registered as discoverable credentials (`residentKey: "required"`). Sign-in is
   usernameless and sends no credential list, so a security key that followed the previous
   `discouraged` hint created a passkey that could never be used, and then blocked every operation

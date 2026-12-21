@@ -59,6 +59,10 @@ const MAIL_MAX_PENDING: usize = 256;
 /// Upper bound for a single e-mail delivery attempt.
 const MAIL_SEND_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Upper bound for sending everything that is still queued at shutdown, so that an
+/// unreachable mail server cannot hold up the exit of the process.
+const MAIL_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// A rendered outbound e-mail.
 struct OutboundMail {
     to: EmailAddress,
@@ -199,14 +203,9 @@ impl EventWorker {
             }
         }
 
-        // Drain any remaining buffered events before completing shutdown
-        self.drain().await;
-        while let Some(joined) = mail_tasks.join_next().await {
-            if let Err(e) = joined {
-                error!(error = %e, "mail delivery task failed");
-            }
-        }
-        info!("event worker drained all pending events and stopped");
+        self.finish(mail_tasks, &mail_slots, MAIL_DRAIN_TIMEOUT)
+            .await;
+        info!("event worker stopped");
     }
 
     /// Persists audit events inline and hands e-mails to the bounded mail pool.
@@ -228,6 +227,16 @@ impl EventWorker {
             return;
         }
 
+        self.spawn_mail(mail, mail_tasks, mail_slots);
+    }
+
+    /// Delivers one e-mail on its own task once a mail slot is free.
+    fn spawn_mail(
+        &self,
+        mail: OutboundMail,
+        mail_tasks: &mut JoinSet<()>,
+        mail_slots: &Arc<Semaphore>,
+    ) {
         let provider = self.mail_provider.clone();
         let slots = mail_slots.clone();
         mail_tasks.spawn(async move {
@@ -243,10 +252,43 @@ impl EventWorker {
     /// Also empties the durable audit outbox, so short-lived processes (CLI
     /// commands) leave nothing behind.
     pub async fn drain(&mut self) {
+        let slots = Arc::new(Semaphore::new(MAIL_CONCURRENCY));
+        self.finish(JoinSet::new(), &slots, MAIL_DRAIN_TIMEOUT)
+            .await;
+    }
+
+    /// Persists every buffered audit entry, then waits up to `mail_limit` for the e-mails.
+    ///
+    /// E-mails that are not sent by then are given up and counted. Their number is bounded by
+    /// the capacity of the event queue plus [`MAIL_MAX_PENDING`].
+    async fn finish(
+        &mut self,
+        mut mail_tasks: JoinSet<()>,
+        mail_slots: &Arc<Semaphore>,
+        mail_limit: Duration,
+    ) {
         while let Ok(event) = self.receiver.try_recv() {
-            self.handle_event(event).await;
+            match self.render_mail(&event) {
+                Some(mail) => self.spawn_mail(mail, &mut mail_tasks, mail_slots),
+                None => self.handle_event(event).await,
+            }
         }
         self.drain_outbox().await;
+
+        let sent = tokio::time::timeout(mail_limit, async {
+            while let Some(joined) = mail_tasks.join_next().await {
+                if let Err(e) = joined {
+                    error!(error = %e, "mail delivery task failed");
+                }
+            }
+        })
+        .await;
+        if sent.is_err() {
+            let unsent = mail_tasks.len();
+            metrics::counter!("korgan_events_dropped_total", "kind" => "mail", "reason" => "shutdown")
+                .increment(u64::try_from(unsent).unwrap_or(u64::MAX));
+            warn!(unsent, "stopping before all queued e-mails were sent");
+        }
     }
 
     /// Moves queued audit entries into the chain, batch by batch, until the
@@ -665,14 +707,19 @@ pub async fn join_worker(name: &'static str, handle: tokio::task::JoinHandle<()>
 
 #[cfg(test)]
 mod tests {
-    use super::{OutboundMail, deliver_mail_with_backoff, join_worker, run_periodic};
-    use crate::domain::value_objects::EmailAddress;
+    use super::{
+        AppEvent, EventWorker, JoinSet, MAIL_CONCURRENCY, OutboundMail, Semaphore,
+        deliver_mail_with_backoff, join_worker, run_periodic,
+    };
+    use crate::domain::entities::AuditLog;
+    use crate::domain::value_objects::{EmailAddress, UserId};
     use crate::ports::errors::PortError;
+    use crate::ports::repositories::AuditLogRepository;
     use crate::ports::services::MailProvider;
     use async_trait::async_trait;
     use std::collections::VecDeque;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tokio::sync::watch;
 
@@ -760,6 +807,68 @@ mod tests {
     }
 
     /// A tick that hangs (e.g. DB acquire wait) must not delay shutdown.
+    struct NoAudit;
+
+    #[async_trait]
+    impl AuditLogRepository for NoAudit {
+        async fn append(&self, _entry: &AuditLog) -> Result<(), PortError> {
+            Ok(())
+        }
+        async fn list_by_user_id(
+            &self,
+            _user_id: &UserId,
+            _limit: u32,
+            _offset: u64,
+        ) -> Result<Vec<AuditLog>, PortError> {
+            Ok(Vec::new())
+        }
+        async fn list_recent(&self, _limit: u32, _offset: u64) -> Result<Vec<AuditLog>, PortError> {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Never answers, like a mail server behind a firewall that drops packets.
+    struct SilentProvider;
+
+    #[async_trait]
+    impl MailProvider for SilentProvider {
+        async fn send_email(
+            &self,
+            _to: &EmailAddress,
+            _subject: &str,
+            _text: &str,
+            _html: &str,
+        ) -> Result<(), PortError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_mail_server_cannot_hold_up_the_exit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (bus, receiver) = crate::application::workers::EventBus::new(16);
+        for _ in 0..12 {
+            bus.dispatch(AppEvent::SendPasswordResetEmail {
+                to: EmailAddress::parse("user@example.com")?,
+                token: "t".to_owned(),
+            });
+        }
+        let mut worker = EventWorker::new(
+            receiver,
+            Arc::new(SilentProvider),
+            Arc::new(NoAudit),
+            "https://example.com".to_owned(),
+        );
+        let slots = Arc::new(Semaphore::new(MAIL_CONCURRENCY));
+        let limit = Duration::from_millis(50);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            worker.finish(JoinSet::new(), &slots, limit),
+        )
+        .await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn periodic_worker_stops_promptly_while_a_tick_is_hanging() {
         let (stop_tx, stop_rx) = watch::channel(false);

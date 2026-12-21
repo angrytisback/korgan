@@ -226,7 +226,7 @@ If the e-mail address belongs to an existing account, the provider is linked to 
 
 ### 4.7 Start and stop
 
-[`ARCHITECTURE.md`](../ARCHITECTURE.md#startup-and-graceful-shutdown-adr-0004-adr-0007) has the diagram. Stopping goes from the outside in: listeners, running requests, critical writes, workers. A worker that ended abnormally makes the exit code non-zero.
+[`ARCHITECTURE.md`](../ARCHITECTURE.md#startup-and-graceful-shutdown-adr-0004-adr-0007) has the diagram. Stopping goes from the outside in: listeners, running requests, critical writes, workers. The event worker writes the queued audit entries first and then spends at most 15 seconds on the queued e-mails. A worker that ended abnormally makes the exit code non-zero.
 
 ## 5. State machines
 

@@ -96,7 +96,7 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-`TimeoutStopSec` must be longer than `server.shutdown_grace_secs` and `workers.shutdown_drain_secs` together.
+`TimeoutStopSec` must be longer than `server.shutdown_grace_secs`, `workers.shutdown_drain_secs` and 15 seconds for queued e-mails together.
 
 ## First steps
 

@@ -186,6 +186,61 @@ async fn stalled_mail_provider_does_not_block_audit_persistence() -> TestResult 
 }
 
 /// A full queue drops (rather than blocks) and never panics.
+/// Answers after a while, like a distant mail server.
+#[derive(Debug, Default)]
+struct SlowMailProvider {
+    sent: AtomicUsize,
+}
+
+#[async_trait]
+impl korgan::ports::services::MailProvider for SlowMailProvider {
+    async fn send_email(
+        &self,
+        _to: &korgan::domain::value_objects::EmailAddress,
+        _subject: &str,
+        _text: &str,
+        _html: &str,
+    ) -> Result<(), PortError> {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// At shutdown the queued mails go out side by side, and audit entries do not wait for them.
+#[tokio::test]
+async fn shutdown_saves_audit_entries_first_and_sends_mails_in_parallel() -> TestResult {
+    let repo = Arc::new(RecordingAuditRepo::default());
+    let mail = Arc::new(SlowMailProvider::default());
+    let (bus, rx) = EventBus::new(16);
+    let mut worker = EventWorker::new(
+        rx,
+        mail.clone(),
+        repo.clone(),
+        "https://example.test".to_owned(),
+    );
+    for n in 0..8 {
+        bus.dispatch(AppEvent::SendVerificationEmail {
+            to: korgan::domain::value_objects::EmailAddress::parse(format!("u{n}@example.test"))?,
+            token: "t".to_owned(),
+        });
+    }
+    bus.dispatch(audit_event());
+
+    let started = std::time::Instant::now();
+    let drained = tokio::spawn(async move { worker.drain().await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(repo.entries.lock().map_err(|e| e.to_string())?.len(), 1);
+    assert_eq!(mail.sent.load(Ordering::SeqCst), 0);
+    drained.await?;
+    assert_eq!(mail.sent.load(Ordering::SeqCst), 8);
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "sent one by one"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn dispatch_on_full_queue_drops_without_blocking() {
     let (bus, mut rx) = EventBus::new(1);
