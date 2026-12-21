@@ -1110,10 +1110,11 @@ async fn test_vuln09_mfa_enablement_atomicity_with_injected_failures() -> TestRe
 // ===========================================================================
 
 /// Runs a live-database test body in its own task so that a panic or an early `?`
-/// cannot skip cleanup, then ALWAYS removes everything these tests may have left in
-/// the shared database: the injected failure trigger/function and the throw-away
-/// users (their `user_mfa` rows go with them via `ON DELETE CASCADE`).
-async fn with_cleanup<F>(pool: &PgPool, body: F) -> TestResult
+/// cannot skip cleanup, then ALWAYS runs `cleanup` on the shared database.
+///
+/// The tests run in parallel, so each one passes only what it creates itself: deleting
+/// another test's users or trigger would make that test fail at random.
+async fn with_cleanup<F>(pool: &PgPool, cleanup: &[&'static str], body: F) -> TestResult
 where
     F: std::future::Future<Output = TestResult> + 'static,
 {
@@ -1124,18 +1125,9 @@ where
         .run_until(async { tokio::task::spawn_local(body).await })
         .await;
 
-    let _ = sqlx::query("DROP TRIGGER IF EXISTS trg_abort_mfa_specific ON users")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("DROP FUNCTION IF EXISTS abort_mfa_update_specific()")
-        .execute(pool)
-        .await;
-    let _ = sqlx::query(
-        "DELETE FROM users WHERE email LIKE 'pg\\_mfa\\_%@example.com' \
-            OR email LIKE 'pg\\_trig\\_%@example.com'",
-    )
-    .execute(pool)
-    .await;
+    for statement in cleanup {
+        let _ = sqlx::query(*statement).execute(pool).await;
+    }
 
     match outcome {
         Ok(result) => result,
@@ -1157,7 +1149,14 @@ async fn test_vuln09_real_postgres_enable_mfa_atomic_rollback() -> TestResult {
         }
     };
 
-    with_cleanup(&pool, enable_mfa_atomic_rollback_body(pool.clone())).await
+    // The `user_mfa` rows go with their users (`ON DELETE CASCADE`).
+    let cleanup = ["DELETE FROM users WHERE email LIKE 'pg\\_mfa\\_%@example.com'"];
+    with_cleanup(
+        &pool,
+        &cleanup,
+        enable_mfa_atomic_rollback_body(pool.clone()),
+    )
+    .await
 }
 
 async fn enable_mfa_atomic_rollback_body(pool: PgPool) -> TestResult {
@@ -1267,7 +1266,17 @@ async fn test_vuln09_real_postgres_injected_trigger_failure_rollback() -> TestRe
         }
     };
 
-    with_cleanup(&pool, injected_trigger_failure_rollback_body(pool.clone())).await
+    let cleanup = [
+        "DROP TRIGGER IF EXISTS trg_abort_mfa_specific ON users",
+        "DROP FUNCTION IF EXISTS abort_mfa_update_specific()",
+        "DELETE FROM users WHERE email LIKE 'pg\\_trig\\_%@example.com'",
+    ];
+    with_cleanup(
+        &pool,
+        &cleanup,
+        injected_trigger_failure_rollback_body(pool.clone()),
+    )
+    .await
 }
 
 async fn injected_trigger_failure_rollback_body(pool: PgPool) -> TestResult {
