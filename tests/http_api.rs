@@ -922,7 +922,7 @@ async fn send_request(
 async fn json_body<T: serde::de::DeserializeOwned>(
     response: Response,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let bytes = to_bytes(response.into_body(), 64 * 1024).await?;
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -1277,6 +1277,23 @@ async fn test_mfa_workflow_and_profile_updates() -> TestResult {
     assert_eq!(res_update.status(), StatusCode::OK);
     let updated_profile: serde_json::Value = json_body(res_update).await?;
     assert_eq!(updated_profile["username"], "bobsmith");
+
+    // A body without the field must not clear it; only an explicit `null` does.
+    for (body, expected) in [
+        ("{}", serde_json::json!("bobsmith")),
+        (r#"{"username":null}"#, serde_json::Value::Null),
+    ] {
+        let req = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/users/me")
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(body))?;
+        let res = send_request(&ctx.app, req).await?;
+        assert_eq!(res.status(), StatusCode::OK);
+        let profile: serde_json::Value = json_body(res).await?;
+        assert_eq!(profile["username"], expected, "after PATCH {body}");
+    }
 
     // 3. Password Forgot: POST /api/v1/password/forgot
     let forgot_body = serde_json::json!({
@@ -2259,6 +2276,74 @@ impl RateLimiterPort for EndpointSpyLimiter {
     async fn reset(&self, _key: &str) -> Result<(), PortError> {
         Ok(())
     }
+}
+
+/// Without credentials the provider has no authorization page to send the user to.
+#[tokio::test]
+async fn sign_in_cannot_be_started_with_a_disabled_oauth_provider() -> TestResult {
+    let ctx = setup_test_app()?;
+    for provider in ["google", "github", "apple"] {
+        let req = Request::builder()
+            .uri(format!("/api/v1/auth/oauth/{provider}/url"))
+            .body(Body::empty())?;
+        let res = send_request(&ctx.app, req).await?;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{provider}");
+        assert!(res.headers().get("set-cookie").is_none(), "{provider}");
+    }
+    Ok(())
+}
+
+/// The `OpenAPI` document is what client generators read, so it has to list the answers that
+/// come from the middleware stack too.
+#[tokio::test]
+async fn openapi_documents_the_answers_of_the_middleware_stack() -> TestResult {
+    let ctx = setup_test_app()?;
+    let req = Request::builder()
+        .uri("/openapi.json")
+        .body(Body::empty())?;
+    let spec: serde_json::Value = json_body(send_request(&ctx.app, req).await?).await?;
+
+    let mut checked = 0;
+    for (path, item) in spec["paths"].as_object().ok_or("no paths")? {
+        for (method, operation) in item.as_object().ok_or("no operations")? {
+            let responses = operation["responses"].as_object().ok_or("no responses")?;
+            for (status, response) in responses {
+                if !status.starts_with('2')
+                    && let Some(content) = response["content"].as_object()
+                {
+                    assert!(
+                        content.contains_key("application/problem+json"),
+                        "{method} {path} {status} is not labelled as problem details"
+                    );
+                }
+            }
+            if !path.starts_with("/api/v1/") {
+                continue;
+            }
+            checked += 1;
+            let mut expected = vec!["408", "429", "500", "503"];
+            if method != "get" {
+                expected.push("403");
+            }
+            if operation.get("requestBody").is_some() {
+                expected.extend(["400", "413", "415", "422"]);
+            }
+            for status in expected {
+                assert!(
+                    responses.contains_key(status),
+                    "{method} {path} does not document {status}"
+                );
+            }
+        }
+    }
+    assert!(checked >= 30, "only {checked} operations were checked");
+
+    // The refresh token may come from the cookie instead of a body.
+    for path in ["/api/v1/auth/refresh", "/api/v1/auth/logout"] {
+        let body = &spec["paths"][path]["post"]["requestBody"];
+        assert_ne!(body["required"], true, "{path}");
+    }
+    Ok(())
 }
 
 fn post_json(uri: &str) -> Result<Request<Body>, http::Error> {

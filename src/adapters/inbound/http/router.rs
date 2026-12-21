@@ -53,15 +53,18 @@ pub enum RouterError {
 ///
 /// Layers, outermost first:
 ///
-/// 1. sensitive-header redaction (`Authorization`, `Cookie`, `Set-Cookie`)
-/// 2. request id / tracing span
-/// 3. security headers
-/// 4. CORS
-/// 5. `Origin` check on state-changing requests (CSRF)
-/// 6. sliding-window rate limiting
-/// 7. panic catcher (panics become RFC 9457 `500`s)
-/// 8. RFC 9457 normaliser for framework-generated errors
-/// 9. request timeout and body-size limit
+/// 1. request metrics (rate, errors, duration)
+/// 2. sensitive-header redaction (`Authorization`, `Cookie`, `Set-Cookie`)
+/// 3. request id / tracing span
+/// 4. security headers
+/// 5. in-flight request cap (`503` beyond it)
+/// 6. CORS
+/// 7. `Origin` check on state-changing requests (CSRF)
+/// 8. sliding-window rate limiting
+/// 9. panic catcher (panics become RFC 9457 `500`s)
+/// 10. RFC 9457 normaliser for framework-generated errors
+/// 11. request timeout
+/// 12. body-size limit
 ///
 /// # Errors
 ///

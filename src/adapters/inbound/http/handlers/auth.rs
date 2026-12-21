@@ -433,7 +433,7 @@ pub async fn verify_mfa(
     path = "/api/v1/auth/refresh",
     tag = "Auth",
     operation_id = "auth_refresh",
-    request_body = RefreshTokenRequest,
+    request_body = Option<RefreshTokenRequest>,
     responses(
         (status = 200, description = "Tokens rotated successfully", body = AuthTokensResponse),
         (status = 401, description = "Invalid token or replay attack detected", body = ProblemDetails),
@@ -561,7 +561,7 @@ pub async fn verify_email(
     tag = "Auth",
     operation_id = "auth_logout",
     security(("BearerAuth" = [])),
-    request_body = RefreshTokenRequest,
+    request_body = Option<RefreshTokenRequest>,
     responses(
         (status = 204, description = "Session revoked and cookies cleared"),
         (status = 401, description = "Unauthenticated or invalid session", body = ProblemDetails),
@@ -817,6 +817,9 @@ pub async fn issue_ws_ticket(
     path = "/api/v1/auth/ws-ticket/verify",
     tag = "Authentication",
     request_body = VerifyWsTicketRequest,
+    params(
+        ("X-Gateway-Secret" = Option<String>, Header, description = "Shared secret `auth.ws_gateway_secret`; required when that is set (always in production)")
+    ),
     responses(
         (status = 200, description = "Ticket successfully verified and consumed", body = VerifyWsTicketResponse),
         (status = 401, description = "Gateway secret missing/invalid (when configured), or ticket is invalid, expired, already consumed, or session revoked", body = ProblemDetails),

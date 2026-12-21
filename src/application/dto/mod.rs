@@ -16,8 +16,7 @@ pub use auth::{
     RegisterCommand, RegisterResult, VerifyEmailCommand, VerifyMfaLoginCommand,
 };
 pub use mfa::{
-    DisableTotpCommand, EnableTotpCommand, RegenerateBackupCodesCommand, SetupTotpCommand,
-    TotpEnabledResult, TotpSetupResult,
+    DisableTotpCommand, EnableTotpCommand, SetupTotpCommand, TotpEnabledResult, TotpSetupResult,
 };
 pub use oauth::{OAuthCallbackCommand, OAuthUrlResult};
 pub use passkeys::{

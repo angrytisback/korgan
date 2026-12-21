@@ -36,12 +36,6 @@ pub struct HealthResponse {
     responses(
         (status = 200, description = "The process is alive", body = HealthResponse),
         (
-            status = 429,
-            description = "Rate limit exceeded",
-            body = ProblemDetails,
-            content_type = "application/problem+json"
-        ),
-        (
             status = 500,
             description = "Unexpected server error",
             body = ProblemDetails,

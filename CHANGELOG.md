@@ -46,6 +46,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo-deny`.
 
 ### Fixed
+- Passkeys are now registered as discoverable credentials (`residentKey: "required"`). Sign-in is
+  usernameless and sends no credential list, so a security key that followed the previous
+  `discouraged` hint created a passkey that could never be used, and then blocked every operation
+  that asks for a recent passkey login.
+- A passkey ceremony may take 5 minutes on both sides. The browser was told 5 minutes while the
+  server dropped the challenge after 2.
+- `GET /auth/oauth/{provider}/url` answers `403` when Google or GitHub is not enabled, like Apple. It
+  used to return `200` with a placeholder address.
+- The `__Host-oauth_state` cookie lives 10 minutes, as long as the state it belongs to (was 5).
+- `PATCH /users/me` without a `username` field leaves the username alone. It used to delete it; send
+  `"username": null` for that.
+- A personal data export with exactly 50,000 sessions or audit entries is no longer marked as
+  truncated.
+- The audit worker keeps draining after a batch that contains malformed entries instead of waiting
+  for the next poll.
+- The OpenAPI document lists the answers of the middleware stack (`400`, `403`, `408`, `413`, `415`,
+  `422`, `429`, `500`, `503`) on every route they apply to, labels errors as
+  `application/problem+json`, declares the access-token cookie, and no longer requires a body for
+  refresh and logout.
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
 - `make test-real` failed with "Permission denied": `scripts/test-real.sh` is now executable.

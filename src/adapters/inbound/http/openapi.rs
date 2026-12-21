@@ -5,11 +5,15 @@
 
 use axum::routing::get;
 use axum::{Json, Router};
-use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::openapi::path::Operation;
+use utoipa::openapi::security::{
+    ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+};
+use utoipa::openapi::{ContentBuilder, Ref, RefOr, Response, ResponseBuilder};
 use utoipa::{Modify, OpenApi};
 use utoipa_scalar::{Scalar, Servable};
 
-use super::error::{FieldError, ProblemDetails};
+use super::error::{FieldError, PROBLEM_JSON, ProblemDetails};
 use super::handlers::admin::{
     self, AdminUserItemResponse, BanUserRequest, BanUserResponse, PaginatedUsersResponse,
     UnbanUserResponse,
@@ -41,7 +45,7 @@ use super::handlers::users::{
 };
 use super::state::AppState;
 
-/// Injects Bearer authentication security definition into the `OpenAPI` document.
+/// Declares the two ways to send an access token.
 struct SecurityAddon;
 
 impl Modify for SecurityAddon {
@@ -57,6 +61,141 @@ impl Modify for SecurityAddon {
                         .build(),
                 ),
             );
+            components.add_security_scheme(
+                "CookieAuth",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                    "__Host-access_token",
+                    "Access token cookie set for `X-Client-Type: web` clients",
+                ))),
+            );
+        }
+    }
+}
+
+/// Adds what the middleware stack answers on every API route, so that no handler annotation
+/// has to repeat it (or forgets to).
+struct SharedContract;
+
+impl SharedContract {
+    /// Errors are `application/problem+json`; the handler annotations default to plain JSON.
+    fn label_problem_details(operation: &mut Operation) {
+        for (status, response) in &mut operation.responses.responses {
+            if !status.starts_with('2')
+                && let RefOr::T(response) = response
+                && let Some(content) = response.content.shift_remove("application/json")
+            {
+                response.content.insert(PROBLEM_JSON.to_owned(), content);
+            }
+        }
+    }
+
+    /// `(status, component name, description)`
+    const ALWAYS: [(&str, &str, &str); 4] = [
+        (
+            "408",
+            "RequestTimeout",
+            "The request took longer than `server.request_timeout_secs`",
+        ),
+        (
+            "429",
+            "RateLimited",
+            "Rate limit exceeded; see the `Retry-After` header",
+        ),
+        ("500", "InternalError", "Unexpected server error"),
+        (
+            "503",
+            "Unavailable",
+            "PostgreSQL or Redis is unreachable, or the server is overloaded; nothing was granted",
+        ),
+    ];
+    const STATE_CHANGING: [(&str, &str, &str); 1] = [(
+        "403",
+        "ForeignOrigin",
+        "The request's `Origin` is not allowed",
+    )];
+    const WITH_BODY: [(&str, &str, &str); 4] = [
+        (
+            "400",
+            "MalformedBody",
+            "The request body is not well-formed",
+        ),
+        (
+            "413",
+            "BodyTooLarge",
+            "The body exceeds `server.request_body_limit_bytes`",
+        ),
+        ("415", "UnsupportedMediaType", "Unsupported `Content-Type`"),
+        ("422", "InvalidBody", "Validation failed"),
+    ];
+
+    fn components() -> impl Iterator<Item = (String, RefOr<Response>)> {
+        Self::ALWAYS
+            .into_iter()
+            .chain(Self::STATE_CHANGING)
+            .chain(Self::WITH_BODY)
+            .map(|(_, name, description)| {
+                let response = ResponseBuilder::new()
+                    .description(description)
+                    .content(
+                        PROBLEM_JSON,
+                        ContentBuilder::new()
+                            .schema(Some(Ref::from_schema_name("ProblemDetails")))
+                            .build(),
+                    )
+                    .build();
+                (name.to_owned(), response.into())
+            })
+    }
+
+    fn apply(operation: &mut Operation, changes_state: bool) {
+        let state_changing = Self::STATE_CHANGING.iter().filter(|_| changes_state);
+        let has_body = operation.request_body.is_some();
+        let with_body = Self::WITH_BODY.iter().filter(|_| has_body);
+        for (status, name, _) in Self::ALWAYS.iter().chain(state_changing).chain(with_body) {
+            operation
+                .responses
+                .responses
+                .entry((*status).to_owned())
+                .or_insert_with(|| Ref::from_response_name(*name).into());
+        }
+        if let Some(security) = operation.security.as_mut() {
+            security.push(SecurityRequirement::new("CookieAuth", [] as [&str; 0]));
+        }
+    }
+}
+
+impl Modify for SharedContract {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for item in openapi.paths.paths.values_mut() {
+            let operations = [
+                item.get.as_mut(),
+                item.post.as_mut(),
+                item.patch.as_mut(),
+                item.delete.as_mut(),
+            ];
+            for operation in operations.into_iter().flatten() {
+                Self::label_problem_details(operation);
+            }
+        }
+        if let Some(components) = openapi.components.as_mut() {
+            components.responses.extend(Self::components());
+        }
+        let api_routes = openapi
+            .paths
+            .paths
+            .iter_mut()
+            .filter(|(path, _)| path.starts_with("/api/v1/"));
+        for (_, item) in api_routes {
+            for (operation, changes_state) in [
+                (item.get.as_mut(), false),
+                (item.post.as_mut(), true),
+                (item.patch.as_mut(), true),
+                (item.delete.as_mut(), true),
+            ] {
+                if let Some(operation) = operation {
+                    Self::apply(operation, changes_state);
+                }
+            }
         }
     }
 }
@@ -159,7 +298,7 @@ impl Modify for SecurityAddon {
         PasskeyLoginFinishRequest,
         PasskeyItemResponse
     )),
-    modifiers(&SecurityAddon),
+    modifiers(&SecurityAddon, &SharedContract),
     tags(
         (name = "Health", description = "Liveness and readiness probes"),
         (name = "Discovery", description = "Public keys and cryptographic discovery"),
