@@ -236,12 +236,23 @@ impl std::fmt::Debug for VerifyMfaRequest {
 }
 
 /// Refresh token request payload.
-#[derive(Debug, Clone, Deserialize, Default, ToSchema)]
+#[derive(Clone, Deserialize, Default, ToSchema)]
 pub struct RefreshTokenRequest {
     /// Refresh token string. Optional if delivered via HTTP-only cookie.
     #[schema(example = "c1a2b3c4d5e6f...")]
     #[serde(alias = "token")]
     pub refresh_token: Option<String>,
+}
+
+impl std::fmt::Debug for RefreshTokenRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RefreshTokenRequest")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Email verification request payload.
@@ -697,7 +708,7 @@ fn build_host_cookie<'a>(name: &'static str, value: String, max_age_secs: u64) -
 }
 
 /// WebSocket ticket issuance response.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct WsTicketResponse {
     /// 32-byte `Base64URL` ephemeral ticket.
     #[schema(example = "dGhpcy1pcy1hLXNhbXBsZS1iYXNlNjQtdXJsLXNlY3JldA")]
@@ -706,6 +717,15 @@ pub struct WsTicketResponse {
     #[schema(example = 15)]
     #[serde(default = "default_ws_ticket_ttl")]
     pub expires_in: u64,
+}
+
+impl std::fmt::Debug for WsTicketResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsTicketResponse")
+            .field("ticket", &"[REDACTED]")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 #[inline]
@@ -862,5 +882,28 @@ mod tests {
         assert!(!format!("{mfa_req:?}").contains("654321"));
         assert!(!format!("{email_req:?}").contains("secret-email-token-xyz"));
         assert!(!format!("{ws_req:?}").contains("secret-ws-ticket-xyz"));
+    }
+
+    /// KRG-SEC-32: variants missed by KRG-SEC-24.
+    #[test]
+    fn sec_32_token_bearing_payloads_redact_secrets_in_debug() {
+        let refresh = RefreshTokenRequest {
+            refresh_token: Some("secret-refresh-xyz".to_owned()),
+        };
+        let ws_resp = WsTicketResponse {
+            ticket: "secret-ws-ticket-xyz".to_owned(),
+            expires_in: 15,
+        };
+        let ws_result = crate::application::use_cases::auth::issue_ws_ticket::WsTicketResult {
+            ticket: "secret-ws-ticket-xyz".to_owned(),
+            expires_in: 15,
+        };
+        for debug in [
+            format!("{refresh:?}"),
+            format!("{ws_resp:?}"),
+            format!("{ws_result:?}"),
+        ] {
+            assert!(!debug.contains("secret-"), "{debug}");
+        }
     }
 }

@@ -13,12 +13,21 @@ use crate::ports::cache::{TokenStore, WsTicketPayload};
 use crate::ports::cache_keys;
 
 /// Ephemeral ticket issued for WebSocket connection authentication.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WsTicketResult {
     /// High-entropy `Base64URL` opaque ticket.
     pub ticket: String,
     /// Lifetime of ticket in seconds.
     pub expires_in: u64,
+}
+
+impl std::fmt::Debug for WsTicketResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsTicketResult")
+            .field("ticket", &"[REDACTED]")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
 }
 
 /// Use case to issue a one-time WebSocket/WebRTC ephemeral ticket with 15s TTL.

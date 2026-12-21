@@ -9,12 +9,21 @@ use crate::domain::entities::OAuthProvider;
 use crate::domain::value_objects::RequestId;
 
 /// Result returned when generating an external `OAuth2` authorization URL.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthUrlResult {
     /// Target provider authorization endpoint with query parameters.
     pub url: String,
     /// Anti-CSRF state token stored in cache.
     pub state: String,
+}
+
+impl std::fmt::Debug for OAuthUrlResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthUrlResult")
+            .field("url", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Command to process an external `OAuth2` identity provider callback.

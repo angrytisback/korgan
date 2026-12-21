@@ -20,7 +20,7 @@ use crate::application::dto::OAuthCallbackCommand;
 use crate::domain::entities::OAuthProvider;
 
 /// Authorization URL response payload.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct OAuthUrlResponse {
     /// External provider authorization URL with parameters and CSRF state token.
     #[schema(example = "https://accounts.google.com/o/oauth2/v2/auth?...")]
@@ -30,8 +30,17 @@ pub struct OAuthUrlResponse {
     pub state: String,
 }
 
+impl std::fmt::Debug for OAuthUrlResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthUrlResponse")
+            .field("url", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .finish()
+    }
+}
+
 /// Query parameters passed back by external `OAuth2` identity providers.
-#[derive(Debug, Clone, Deserialize, IntoParams, ToSchema)]
+#[derive(Clone, Deserialize, IntoParams, ToSchema)]
 pub struct OAuthCallbackQuery {
     /// Authorization code issued by provider.
     #[schema(example = "4/0AX4XfWh...")]
@@ -39,6 +48,15 @@ pub struct OAuthCallbackQuery {
     /// Anti-CSRF state parameter returned by provider.
     #[schema(example = "dGhpcyBpcyBhIHJhbmRvbSBzdGF0ZQ...")]
     pub state: String,
+}
+
+impl std::fmt::Debug for OAuthCallbackQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthCallbackQuery")
+            .field("code", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Generates an external `OAuth2` authorization URL.
@@ -214,5 +232,35 @@ async fn handle_oauth_callback(
             Json(LoginResponse::MfaRequired(challenge.into())).into_response(),
         ),
         Err(err) => (cleared_jar, err.into_response()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::dto::OAuthUrlResult;
+
+    /// KRG-SEC-32: the state is the CSRF secret of the flow (and part of the URL),
+    /// the code is redeemable at the provider.
+    #[test]
+    fn sec_32_oauth_payloads_redact_secrets_in_debug() {
+        let url = "https://idp.example/authorize?state=secret-state-xyz".to_owned();
+        let state = "secret-state-xyz".to_owned();
+        let query = OAuthCallbackQuery {
+            code: "secret-code-xyz".to_owned(),
+            state: state.clone(),
+        };
+        let response = OAuthUrlResponse {
+            url: url.clone(),
+            state: state.clone(),
+        };
+        let result = OAuthUrlResult { url, state };
+        for debug in [
+            format!("{query:?}"),
+            format!("{response:?}"),
+            format!("{result:?}"),
+        ] {
+            assert!(!debug.contains("secret-"), "{debug}");
+        }
     }
 }
