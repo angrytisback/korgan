@@ -12,19 +12,29 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 async fn start(
     header_timeout: Duration,
 ) -> Result<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
+    start_with_limit(header_timeout, korgan::MAX_OPEN_CONNECTIONS).await
+}
+
+async fn start_with_limit(
+    header_timeout: Duration,
+    max_open_connections: usize,
+) -> Result<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let app = Router::new().route("/ping", get(|| async { "pong" }));
     tokio::spawn(async move {
-        let _ = korgan::serve_with_header_timeout(
+        let _ = korgan::serve_with_limits(
             listener,
             app,
             async {
                 let _ = rx.await;
             },
             Duration::from_secs(2),
-            header_timeout,
+            korgan::ConnectionLimits {
+                header_read_timeout: header_timeout,
+                max_open_connections,
+            },
         )
         .await;
     });
@@ -106,5 +116,41 @@ async fn sec_30_connection_silent_before_protocol_detection_is_closed() -> TestR
         let closed = time_until_closed(addr, prefix).await?;
         assert!(closed.is_some(), "{label}: connection was never closed");
     }
+    Ok(())
+}
+
+/// KRG-SEC-39: open connections are capped. A client over the limit waits in the kernel's queue
+/// and is served as soon as a connection closes; shutdown still works while the server is full.
+#[tokio::test]
+async fn sec_39_open_connections_are_capped() -> TestResult {
+    async fn ping(stream: &mut TcpStream) -> Result<String, Box<dyn std::error::Error>> {
+        stream
+            .write_all(b"GET /ping HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await?;
+        let mut buf = [0u8; 512];
+        let read = stream.read(&mut buf).await?;
+        Ok(String::from_utf8_lossy(&buf[..read]).into_owned())
+    }
+
+    // The header timeout is long, so only the cap can explain the waiting.
+    let (addr, stop) = start_with_limit(Duration::from_secs(30), 2).await?;
+    let mut first = TcpStream::connect(addr).await?;
+    let mut second = TcpStream::connect(addr).await?;
+    assert!(ping(&mut first).await?.starts_with("HTTP/1.1 200"));
+    assert!(ping(&mut second).await?.starts_with("HTTP/1.1 200"));
+
+    let mut third = TcpStream::connect(addr).await?;
+    let early = tokio::time::timeout(Duration::from_millis(500), ping(&mut third)).await;
+    assert!(early.is_err(), "the connection over the limit was served");
+
+    drop(first);
+    let mut buf = [0u8; 512];
+    let read = tokio::time::timeout(Duration::from_secs(5), third.read(&mut buf)).await??;
+    assert!(buf[..read].starts_with(b"HTTP/1.1 200"));
+
+    // Full again: the accept loop is waiting for a slot and must still notice the shutdown.
+    let _ = stop.send(());
+    let read = tokio::time::timeout(Duration::from_secs(5), third.read(&mut buf)).await??;
+    assert_eq!(read, 0, "idle connections are closed on shutdown");
     Ok(())
 }

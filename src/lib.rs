@@ -30,7 +30,7 @@ use hyper_util::service::TowerToHyperService;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tokio::time::Sleep;
 use tower::ServiceExt as _;
 
@@ -78,6 +78,27 @@ pub fn build_metrics_router() -> Router {
 /// once the head has been parsed.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Default for [`ConnectionLimits::max_open_connections`].
+pub const MAX_OPEN_CONNECTIONS: usize = 8192;
+
+/// What a client may hold on to before and between requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionLimits {
+    /// Time allowed for protocol detection and for a complete HTTP/1.1 request head.
+    pub header_read_timeout: Duration,
+    /// Open connections per listener. Further clients wait in the kernel's accept queue.
+    pub max_open_connections: usize,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        Self {
+            header_read_timeout: HEADER_READ_TIMEOUT,
+            max_open_connections: MAX_OPEN_CONNECTIONS,
+        }
+    }
+}
+
 /// Serves `app` on `listener` until `shutdown` resolves, then drains in-flight
 /// requests for at most `grace` before returning.
 ///
@@ -93,7 +114,7 @@ pub async fn serve<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    serve_with_header_timeout(listener, app, shutdown, grace, HEADER_READ_TIMEOUT).await
+    serve_with_limits(listener, app, shutdown, grace, ConnectionLimits::default()).await
 }
 
 /// First bytes of every HTTP/2 connection (RFC 9113 section 3.4).
@@ -195,16 +216,24 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for DetectionDeadline<S> {
 /// # Errors
 ///
 /// Returns [`ServeError::Io`] when the server fails.
-pub async fn serve_with_header_timeout<F>(
+pub async fn serve_with_limits<F>(
     listener: TcpListener,
     app: Router,
     shutdown: F,
     grace: Duration,
-    header_read_timeout: Duration,
+    limits: ConnectionLimits,
 ) -> Result<(), ServeError>
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let ConnectionLimits {
+        header_read_timeout,
+        max_open_connections,
+    } = limits;
+    let slots = Arc::new(Semaphore::new(
+        max_open_connections.min(Semaphore::MAX_PERMITS),
+    ));
+
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
         .http1()
@@ -220,6 +249,16 @@ where
     let mut shutdown = Box::pin(shutdown);
 
     loop {
+        // Taken before accepting: at the limit, new clients stay in the kernel's queue instead
+        // of using up file descriptors that the database and Redis pools need as well.
+        let slot = tokio::select! {
+            slot = slots.clone().acquire_owned() => match slot {
+                Ok(slot) => slot,
+                // The semaphore is never closed.
+                Err(_) => break,
+            },
+            () = &mut shutdown => break,
+        };
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(conn) => conn,
@@ -250,6 +289,7 @@ where
             if let Err(error) = connection.await {
                 tracing::debug!(%peer, %error, "connection terminated with an error");
             }
+            drop(slot);
         });
     }
 

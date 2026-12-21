@@ -28,6 +28,9 @@ request_body_limit_bytes = 1048576
 request_timeout_secs = 30
 # In-flight request cap; beyond it requests are shed with 503 + Retry-After.
 max_concurrent_requests = 4096
+# Open client connections per listener; further clients wait in the kernel's accept
+# queue. Keep it below the process's file-descriptor limit (ulimit -n).
+max_open_connections = 8192
 shutdown_grace_secs = 30
 # Optional dedicated listener for /metrics (ip:port). When set, /metrics is no
 # longer served on the public listener. REQUIRED when environment = "production".

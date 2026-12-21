@@ -262,6 +262,12 @@ const fn default_max_concurrent_requests() -> usize {
     4096
 }
 
+/// Default open-connection cap. An idle keep-alive connection holds a slot without a request,
+/// so it is twice the request cap.
+const fn default_max_open_connections() -> usize {
+    8192
+}
+
 const fn default_session_max_lifetime_secs() -> u64 {
     90 * 24 * 3600
 }
@@ -290,6 +296,10 @@ pub struct ServerSettings {
     /// with `503` + `Retry-After` (health and metrics probes are exempt).
     #[serde(default = "default_max_concurrent_requests")]
     pub max_concurrent_requests: usize,
+    /// Maximum number of open client connections per listener. Further clients wait in the
+    /// kernel's accept queue until a connection closes.
+    #[serde(default = "default_max_open_connections")]
+    pub max_open_connections: usize,
     /// Time allowed for in-flight requests during graceful shutdown.
     pub shutdown_grace_secs: u64,
     /// Optional `ip:port` of a dedicated listener for `/metrics`. When set,
@@ -886,6 +896,15 @@ impl ServerSettings {
         Duration::from_secs(self.request_timeout_secs)
     }
 
+    /// Limits for the listeners built from these settings.
+    #[must_use]
+    pub const fn connection_limits(&self) -> crate::ConnectionLimits {
+        crate::ConnectionLimits {
+            header_read_timeout: crate::HEADER_READ_TIMEOUT,
+            max_open_connections: self.max_open_connections,
+        }
+    }
+
     /// Graceful shutdown grace period as a [`Duration`].
     #[must_use]
     pub const fn shutdown_grace(&self) -> Duration {
@@ -1415,6 +1434,43 @@ mod tests {
     fn valid_production_configuration_is_accepted() -> TestResult {
         let settings = Settings::load_from_env(production_env())?;
         assert!(settings.is_production());
+        Ok(())
+    }
+
+    #[test]
+    fn session_lifetime_and_connection_cap_are_validated() -> TestResult {
+        let defaults = Settings::load_from_env(base_env())?;
+        assert_eq!(
+            defaults.auth.session_max_lifetime(),
+            chrono::Duration::days(90)
+        );
+        assert_eq!(
+            defaults.server.connection_limits(),
+            crate::ConnectionLimits::default()
+        );
+
+        for (key, value, field) in [
+            (
+                "KORGAN__AUTH__SESSION_MAX_LIFETIME_SECS",
+                "60",
+                "session_max_lifetime_secs",
+            ),
+            (
+                "KORGAN__AUTH__SESSION_MAX_LIFETIME_SECS",
+                "999999999999",
+                "session_max_lifetime_secs",
+            ),
+            (
+                "KORGAN__SERVER__MAX_OPEN_CONNECTIONS",
+                "0",
+                "max_open_connections",
+            ),
+        ] {
+            let mut env = base_env();
+            env.insert(key.to_owned(), value.to_owned());
+            let problems = problems_of(Settings::load_from_env(env));
+            assert!(problems.iter().any(|p| p.contains(field)), "{problems:?}");
+        }
         Ok(())
     }
 

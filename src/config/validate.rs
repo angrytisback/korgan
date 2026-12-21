@@ -47,6 +47,14 @@ impl Settings {
         if server.max_concurrent_requests == 0 {
             problems.push("server.max_concurrent_requests must be greater than zero".to_owned());
         }
+        if server.max_open_connections == 0
+            || server.max_open_connections > tokio::sync::Semaphore::MAX_PERMITS
+        {
+            problems.push(format!(
+                "server.max_open_connections must be between 1 and {}",
+                tokio::sync::Semaphore::MAX_PERMITS
+            ));
+        }
         if server.request_timeout_secs == 0 {
             problems.push("server.request_timeout_secs must be greater than zero".to_owned());
         }

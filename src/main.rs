@@ -19,7 +19,10 @@ use korgan::adapters::inbound::http::{AppState, build_router};
 use korgan::application::use_cases::cancellation::wait_for_shielded_tasks;
 use korgan::application::workers::{EventWorker, RetentionGcWorker, join_worker};
 use korgan::config::Settings;
-use korgan::{ServeError, build_metrics_router, security, serve, shutdown_signal, telemetry};
+use korgan::{
+    ServeError, build_metrics_router, security, serve, serve_with_limits, shutdown_signal,
+    telemetry,
+};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -180,7 +183,14 @@ async fn serve_until_shutdown(
 
     // Keep the result: workers must be drained even when the server failed,
     // otherwise buffered audit events would be lost on an unclean exit.
-    let served = serve(listener, app, wait_for_signal(signal_rx), grace).await;
+    let served = serve_with_limits(
+        listener,
+        app,
+        wait_for_signal(signal_rx),
+        grace,
+        settings.server.connection_limits(),
+    )
+    .await;
     join_metrics_listener(metrics_handle).await;
     if let Err(error) = &served {
         tracing::error!(%error, "http server terminated with an error; draining workers");
