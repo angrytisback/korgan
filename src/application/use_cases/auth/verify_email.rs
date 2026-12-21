@@ -99,7 +99,7 @@ impl VerifyEmailUseCase {
                     cmd.request_id,
                     audit_events::EMAIL_VERIFIED,
                     AuditEventStatus::Success,
-                    serde_json::json!({ "email": user.email.as_str() }),
+                    serde_json::json!({}),
                 ),
             )
             .await?;

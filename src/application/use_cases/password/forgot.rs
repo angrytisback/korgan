@@ -184,7 +184,7 @@ impl ForgotPasswordUseCase {
             Some(user) => (
                 Some(user.id),
                 AuditEventStatus::Success,
-                serde_json::json!({ "email": user.email.as_str() }),
+                serde_json::json!({}),
             ),
             None => (
                 None,

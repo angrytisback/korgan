@@ -97,7 +97,6 @@ impl BootstrapSuperadminUseCase {
                     "bootstrap_superadmin",
                     AuditEventStatus::Success,
                     serde_json::json!({
-                        "email": user.email.as_str(),
                         "role": user.role.as_str(),
                     }),
                 ),

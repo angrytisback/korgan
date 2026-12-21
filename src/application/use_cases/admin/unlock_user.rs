@@ -62,9 +62,7 @@ impl UnlockUserUseCase {
                     RequestId::new(),
                     "user_unlocked",
                     AuditEventStatus::Success,
-                    serde_json::json!({
-                        "email": user.email.as_str(),
-                    }),
+                    serde_json::json!({}),
                 ),
             )
             .await?;

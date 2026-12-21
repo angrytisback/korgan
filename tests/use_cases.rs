@@ -5932,6 +5932,75 @@ async fn sec_35_registering_a_taken_address_only_informs_its_owner() -> TestResu
     Ok(())
 }
 
+/// The audit log cannot be changed, so an address in it would outlive the deleted account.
+#[tokio::test]
+async fn audit_entries_name_the_account_and_never_its_address() -> TestResult {
+    let RegisterSetup {
+        users,
+        tokens,
+        use_case,
+        mut events,
+    } = register_setup().await?;
+    let address = "ada@example.com";
+    use_case.execute(registration(address, None)).await?;
+    let mut entries = Vec::new();
+    let mut confirm = None;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AppEvent::SendVerificationEmail { token, .. } => confirm = Some(token),
+            AppEvent::LogAudit(entry) => entries.push(entry),
+            _ => {}
+        }
+    }
+
+    let (bus, mut events) = EventBus::new(100);
+    VerifyEmailUseCase::new(users.clone(), tokens.clone(), bus.clone())
+        .execute(VerifyEmailCommand {
+            token: confirm.ok_or("no verification mail")?,
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+        .await?;
+    ForgotPasswordUseCase::new(
+        users.clone(),
+        tokens,
+        bus.clone(),
+        Duration::from_secs(3600),
+    )
+    .execute(ForgotPasswordCommand {
+        email: address.to_owned(),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    })
+    .await?;
+    UnlockUserUseCase::new(users.clone(), bus.clone())
+        .execute(address)
+        .await?;
+    let boss = "boss@example.com";
+    BootstrapSuperadminUseCase::new(users, Arc::new(MockPasswordHasherWrapper::new()?), bus)
+        .execute(boss, "StrongPassword123!")
+        .await?;
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::LogAudit(entry) = event {
+            entries.push(entry);
+        }
+    }
+
+    assert_eq!(entries.len(), 5, "{entries:?}");
+    for entry in entries {
+        assert!(entry.user_id.is_some(), "{entry:?}");
+        let details = entry.metadata.to_string();
+        assert!(
+            !details.contains(address) && !details.contains(boss),
+            "{}: {details}",
+            entry.event_type
+        );
+    }
+    Ok(())
+}
+
 /// Repeating the username must not tell a taken address from a new one: in both cases it is
 /// taken afterwards, for registrations and for renames, whatever its case.
 #[tokio::test]

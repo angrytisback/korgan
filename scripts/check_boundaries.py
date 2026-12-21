@@ -32,6 +32,10 @@ FORBIDDEN_IMPORTS = [
     "reqwest",
     "lettre",
     "tower",
+    # The inner layers must not reach outwards inside the crate either.
+    "crate::adapters",
+    "crate::bootstrap",
+    "crate::config",
 ]
 HEXAGONAL_DIRS = ["src/domain", "src/application", "src/ports"]
 

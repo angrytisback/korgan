@@ -65,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `422`, `429`, `500`, `503`) on every route they apply to, labels errors as
   `application/problem+json`, declares the access-token cookie, and no longer requires a body for
   refresh and logout.
+- Audit entries no longer contain e-mail addresses. The log cannot be changed, so an address stayed in
+  it after its account was deleted. The entries still name the account. Entries written by earlier
+  versions keep the address.
+- The stricter limit of the example nginx configuration now covers the password routes. Its pattern
+  named a path that does not exist.
 - A request body with missing or mistyped fields is explained as such. The text used to point to an
   `errors` list that such an answer does not have.
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a

@@ -145,7 +145,7 @@ impl RegisterUserUseCase {
             cmd.request_id,
             audit_events::REGISTER,
             AuditEventStatus::Success,
-            serde_json::json!({ "email": user.email.as_str() }),
+            serde_json::json!({}),
         );
 
         let (raw_token, token_hash) = generate_opaque_token();
