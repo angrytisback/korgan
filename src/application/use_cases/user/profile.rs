@@ -9,6 +9,8 @@ use crate::application::error::AppError;
 use crate::application::workers::EventBus;
 use crate::domain::entities::{AuditEventStatus, AuditLog, audit_events};
 use crate::domain::value_objects::Username;
+use crate::ports::cache::TokenStore;
+use crate::ports::cache_keys;
 use crate::ports::repositories::UserRepository;
 
 /// Coordinates retrieving user profile information.
@@ -62,6 +64,7 @@ impl GetProfileUseCase {
 pub struct UpdateProfileUseCase {
     user_repo: Arc<dyn UserRepository>,
     event_bus: EventBus,
+    username_reservations: Option<Arc<dyn TokenStore>>,
 }
 
 impl std::fmt::Debug for UpdateProfileUseCase {
@@ -77,7 +80,17 @@ impl UpdateProfileUseCase {
         Self {
             user_repo,
             event_bus,
+            username_reservations: None,
         }
+    }
+
+    /// Also refuses usernames reserved by
+    /// [`RegisterUserUseCase`](crate::application::use_cases::RegisterUserUseCase), so that
+    /// renaming cannot reveal whether that registration created an account.
+    #[must_use]
+    pub fn with_username_reservations(mut self, token_store: Arc<dyn TokenStore>) -> Self {
+        self.username_reservations = Some(token_store);
+        self
     }
 
     /// Updates username and other profile attributes.
@@ -101,11 +114,20 @@ impl UpdateProfileUseCase {
             None => None,
         };
 
-        if let Some(ref u) = uname
-            && let Some(existing) = self.user_repo.find_by_username(u).await?
-            && existing.id != cmd.user_id
-        {
-            return Err(AppError::Conflict);
+        if let Some(ref u) = uname {
+            let taken = match self.user_repo.find_by_username(u).await? {
+                Some(existing) => existing.id != cmd.user_id,
+                None => match &self.username_reservations {
+                    Some(store) => store
+                        .get_token(&cache_keys::username_reservation(u.as_str()))
+                        .await?
+                        .is_some(),
+                    None => false,
+                },
+            };
+            if taken {
+                return Err(AppError::Conflict);
+            }
         }
 
         // The change and its audit entry commit together; the entry records the new value's

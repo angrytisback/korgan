@@ -1214,11 +1214,13 @@ async fn register_and_verify(
     )
     .await?;
     assert_eq!(reg_res.status(), StatusCode::CREATED);
-    let reg_val: Value = json_body(reg_res).await?;
-    let user_id: UserId = reg_val["user_id"]
-        .as_str()
-        .ok_or("missing user_id")?
-        .parse()?;
+    // The response deliberately carries no identifier (KRG-SEC-35).
+    let user_id = ctx
+        .user_repo
+        .find_by_email(&EmailAddress::parse(email)?)
+        .await?
+        .ok_or("registered user missing")?
+        .id;
 
     // Intercept verification token
     let (_to, _subject, text) = ctx.mail_rx.recv().await.ok_or("did not receive email")?;
@@ -1301,9 +1303,9 @@ async fn tier1_auth_registration_and_email_verification_flow() -> TestResult {
     let reg_body: Value = json_body(reg_res).await?;
     assert_eq!(reg_body["email"], "t1_flow@example.com");
     assert_eq!(reg_body["status"], "unverified");
-    assert!(reg_body["user_id"].is_string());
+    assert!(reg_body.get("user_id").is_none());
 
-    // 2. Login before email verification is rejected with 403 Forbidden
+    // 2. Login before email verification is rejected like any other refused login
     let pre_login = send_request(
         &ctx.app,
         Method::POST,
@@ -1315,9 +1317,9 @@ async fn tier1_auth_registration_and_email_verification_flow() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(pre_login.status(), StatusCode::FORBIDDEN);
+    assert_eq!(pre_login.status(), StatusCode::UNAUTHORIZED);
     let prob: ProblemDetails = json_body(pre_login).await?;
-    assert_eq!(prob.code, "AUTH_FORBIDDEN");
+    assert_eq!(prob.code, "AUTH_INVALID_CREDENTIALS");
 
     // 3. Intercept one-time email token
     let (_to, _sub, text) = ctx
@@ -1991,7 +1993,7 @@ async fn tier2_account_status_gating_boundaries() -> TestResult {
     .await?;
     assert_eq!(ban_res.status(), StatusCode::OK);
 
-    // 2. Suspended target attempts login -> 403 Forbidden
+    // 2. Suspended target attempts login -> same 401 as a wrong password
     let login_res = send_request(
         &ctx.app,
         Method::POST,
@@ -2003,9 +2005,9 @@ async fn tier2_account_status_gating_boundaries() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(login_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(login_res.status(), StatusCode::UNAUTHORIZED);
     let prob: ProblemDetails = json_body(login_res).await?;
-    assert_eq!(prob.code, "AUTH_FORBIDDEN");
+    assert_eq!(prob.code, "AUTH_INVALID_CREDENTIALS");
 
     // 3. Suspended target attempts refresh -> 403 Forbidden
     let ref_res = send_request(
@@ -2065,7 +2067,7 @@ async fn tier2_brute_force_lockout_boundary() -> TestResult {
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     }
 
-    // 6th attempt with CORRECT password must be rejected with 403 Forbidden (AccountLocked)
+    // 6th attempt with CORRECT password must be rejected with the same 401 (KRG-SEC-35)
     let locked_res = send_request(
         &ctx.app,
         Method::POST,
@@ -2077,9 +2079,9 @@ async fn tier2_brute_force_lockout_boundary() -> TestResult {
         })),
     )
     .await?;
-    assert_eq!(locked_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(locked_res.status(), StatusCode::UNAUTHORIZED);
     let prob: ProblemDetails = json_body(locked_res).await?;
-    assert_eq!(prob.code, "AUTH_FORBIDDEN");
+    assert_eq!(prob.code, "AUTH_INVALID_CREDENTIALS");
 
     Ok(())
 }
@@ -2999,7 +3001,7 @@ async fn tier4_brute_force_lockout_and_mfa_ticket_hijacking_mitigation() -> Test
         })),
     )
     .await?;
-    assert_eq!(locked_res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(locked_res.status(), StatusCode::UNAUTHORIZED);
 
     // Administrative unlock / reset lockout
     ctx.user_repo

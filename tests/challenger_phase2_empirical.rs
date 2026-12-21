@@ -649,10 +649,8 @@ async fn test_vuln10_registration_timing_and_execution_invariants() -> TestResul
         })
         .await;
     let dur_dup_email = t1.elapsed();
-    match res2 {
-        Err(AppError::Conflict) => {}
-        other => return Err(format!("Expected Conflict, got {other:?}").into()),
-    }
+    // Same answer as for a new address (KRG-SEC-35).
+    assert!(res2.is_ok(), "Expected the uniform answer, got {res2:?}");
     assert_eq!(spy_hasher.real_hash_count.load(Ordering::SeqCst), 1);
     assert_eq!(
         spy_hasher.dummy_hash_count.load(Ordering::SeqCst),
@@ -1439,10 +1437,13 @@ async fn test_vuln10_concurrency_and_permit_restoration_under_load() -> TestResu
         }
     }
 
-    assert_eq!(success_count, 4, "All 4 new users should register");
     assert_eq!(
-        conflict_count, 12,
-        "All 12 duplicate requests should return Conflict"
+        success_count, 10,
+        "4 new users and 6 taken addresses get the same answer (KRG-SEC-35)"
+    );
+    assert_eq!(
+        conflict_count, 6,
+        "All 6 duplicate usernames should return Conflict"
     );
 
     // CRITICAL CONCURRENCY INVARIANT:

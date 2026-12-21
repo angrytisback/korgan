@@ -51,18 +51,14 @@ impl std::fmt::Debug for RegisterRequest {
     }
 }
 
-/// Registration response payload.
+/// Registration response payload, identical for new and already registered addresses.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct RegisterResponse {
-    /// Unique identifier of the registered user (`UUIDv7` string).
-    #[schema(example = "0192a8f0-7c1b-7000-8000-1a2b3c4d5e6f")]
-    pub user_id: String,
-
     /// Canonical e-mail address.
     #[schema(example = "user@example.com")]
     pub email: String,
 
-    /// Account lifecycle status.
+    /// Status a newly registered account has.
     #[schema(example = "unverified")]
     pub status: String,
 
@@ -294,8 +290,9 @@ impl MessageResponse {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] on conflict (e-mail/username already registered),
-/// validation failure, rate-limit exceeded, or internal error.
+/// Returns [`ApiError`] when the username is taken, on validation failure, rate-limit
+/// exceeded, or internal error. A taken e-mail address is not an error: see
+/// [`RegisterUserUseCase`](crate::application::use_cases::RegisterUserUseCase).
 #[utoipa::path(
     post,
     path = "/api/v1/auth/register",
@@ -303,8 +300,8 @@ impl MessageResponse {
     operation_id = "auth_register",
     request_body = RegisterRequest,
     responses(
-        (status = 201, description = "Account registered successfully", body = RegisterResponse),
-        (status = 409, description = "Email or username already exists", body = ProblemDetails),
+        (status = 201, description = "Registration accepted; further steps are sent by e-mail. The answer is the same when the address already has an account", body = RegisterResponse),
+        (status = 409, description = "Username already exists", body = ProblemDetails),
         (status = 422, description = "Validation failed", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)
@@ -329,7 +326,6 @@ pub async fn register(
     Ok((
         StatusCode::CREATED,
         Json(RegisterResponse {
-            user_id: res.user_id.to_string(),
             email: res.email,
             status: res.status.to_string(),
             verification_required: res.verification_required,
@@ -341,8 +337,8 @@ pub async fn register(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] on invalid credentials or locked account, validation
-/// failure, rate-limit exceeded, or internal error.
+/// Returns [`ApiError`] on refused credentials, validation failure, rate-limit exceeded, or
+/// internal error.
 #[utoipa::path(
     post,
     path = "/api/v1/auth/login",
@@ -351,7 +347,7 @@ pub async fn register(
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Authentication successful or MFA challenged", body = LoginResponse),
-        (status = 401, description = "Invalid credentials or account locked", body = ProblemDetails),
+        (status = 401, description = "Credentials refused. Unknown, locked, unverified and suspended accounts are not distinguished", body = ProblemDetails),
         (status = 422, description = "Validation failed", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)

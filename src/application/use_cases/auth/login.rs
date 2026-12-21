@@ -116,8 +116,9 @@ impl LoginUseCase {
     /// # Errors
     ///
     /// Returns [`AppError::RateLimited`] if IP rate limit is exceeded,
-    /// [`AppError::InvalidCredentials`] if credentials do not match (with timing mitigation),
-    /// or [`AppError::Forbidden`] if account is locked or inactive.
+    /// or [`AppError::InvalidCredentials`] for every other refusal: unknown address, wrong
+    /// password, and accounts that are locked, unverified, suspended or have no password. The
+    /// caller cannot tell them apart; the audit entry records the actual reason.
     pub async fn execute(&self, cmd: LoginCommand) -> Result<LoginOutcome, AppError> {
         let res = self.execute_internal(cmd).await;
         match &res {
@@ -249,7 +250,7 @@ impl LoginUseCase {
                 ))
                 .await;
 
-            return Err(AppError::from(domain_err));
+            return Err(AppError::InvalidCredentials);
         }
 
         Ok(fresh_user)
@@ -292,7 +293,7 @@ impl LoginUseCase {
                 ))
                 .await;
 
-            return Err(AppError::from(domain_err));
+            return Err(AppError::InvalidCredentials);
         }
 
         if user.password_hash.is_none() {
@@ -308,7 +309,7 @@ impl LoginUseCase {
                 ))
                 .await;
 
-            return Err(AppError::from(crate::domain::DomainError::NoPasswordSet));
+            return Err(AppError::InvalidCredentials);
         }
 
         if !is_password_valid {
@@ -459,7 +460,10 @@ impl LoginUseCase {
                         .create(&session)
                         .await
                         .map_err(|e| match e {
-                            crate::ports::PortError::Conflict { .. } => AppError::Forbidden,
+                            // Banned or locked since the check above: same uniform answer.
+                            crate::ports::PortError::Conflict { .. } => {
+                                AppError::InvalidCredentials
+                            }
                             other => AppError::from(other),
                         })?;
                     // Atomically reset failed login attempts without mutating any

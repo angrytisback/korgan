@@ -155,10 +155,9 @@
                   "pm.test(\"Status code is 201 Created\", function () {",
                   "    pm.response.to.have.status(201);",
                   "});",
-                  "var json = pm.response.json();",
-                  "if (json.user_id) {",
-                  "    pm.collectionVariables.set(\"user_id\", json.user_id);",
-                  "}"
+                  "pm.test(\"Does not reveal an account id\", function () {",
+                  "    pm.expect(pm.response.json()).to.not.have.property(\"user_id\");",
+                  "});"
                 ],
                 "type": "text/javascript"
               }

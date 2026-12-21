@@ -335,6 +335,18 @@ impl EventWorker {
                     kind: rendered.kind,
                 })
             }
+            AppEvent::SendAccountExistsEmail { to } => {
+                let rendered = self
+                    .templates
+                    .render(MailTemplateKind::AccountExists, base, 0);
+                Some(OutboundMail {
+                    to: to.clone(),
+                    subject: rendered.subject,
+                    text: rendered.text,
+                    html: rendered.html,
+                    kind: rendered.kind,
+                })
+            }
             AppEvent::LogAudit(_) => None,
         }
     }

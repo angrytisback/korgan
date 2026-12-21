@@ -7,7 +7,7 @@ use validator::Validate;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::domain::entities::AccountStatus;
-use crate::domain::value_objects::{RequestId, SessionId, UserId};
+use crate::domain::value_objects::{EmailAddress, RequestId, SessionId};
 
 /// Command to register a new user account.
 #[derive(Clone, Validate)]
@@ -220,20 +220,30 @@ impl Drop for VerifyMfaLoginCommand {
     }
 }
 
-/// Result returned upon successful user registration.
+/// Answer to a registration request. It is the same whether the address was new or already
+/// registered, so it deliberately carries no account identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterResult {
-    /// Unique identifier of the registered user.
-    pub user_id: UserId,
-
     /// Normalized e-mail address.
     pub email: String,
 
-    /// Initial account status.
+    /// Status a newly registered account has.
     pub status: AccountStatus,
 
     /// Whether e-mail confirmation is required before account becomes active.
     pub verification_required: bool,
+}
+
+impl RegisterResult {
+    /// The uniform answer: the address has to be confirmed by e-mail.
+    #[must_use]
+    pub fn pending(email: EmailAddress) -> Self {
+        Self {
+            email: email.into_inner(),
+            status: AccountStatus::Unverified,
+            verification_required: true,
+        }
+    }
 }
 
 /// Token bundle issued upon successful authentication or rotation.

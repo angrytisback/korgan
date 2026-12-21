@@ -56,6 +56,20 @@ pub fn email_verification(token_hash: impl Display) -> String {
     format!("verify_email:{token_hash}")
 }
 
+/// Never-resolvable counterpart of [`email_verification`], written when the address is already
+/// registered so both answers cost the same.
+#[must_use]
+pub fn email_verification_decoy(token_hash: impl Display) -> String {
+    format!("verify_email_decoy:{token_hash}")
+}
+
+/// Username asked for in a registration whose e-mail address already had an account. It has to
+/// look taken afterwards, exactly as if the registration had created an account.
+#[must_use]
+pub fn username_reservation(username: &str) -> String {
+    format!("username_reserved:{}", username.to_ascii_lowercase())
+}
+
 /// Password-reset token.
 #[must_use]
 pub fn password_reset(token_hash: impl Display) -> String {
@@ -137,6 +151,12 @@ pub fn password_reset_account_limit(email_hash: impl Display) -> String {
     format!("reset_rl:{email_hash}")
 }
 
+/// Per-mailbox budget of "account already exists" notices, whichever client triggers them.
+#[must_use]
+pub fn registration_notice_limit(email_hash: impl Display) -> String {
+    format!("register_rl:{email_hash}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +177,10 @@ mod tests {
         assert_eq!(passkey_login_challenge("C"), "passkey:login:C");
         assert_eq!(passkey_registration_challenge("U", "C"), "passkey:reg:U:C");
         assert_eq!(password_reset_account_limit("H"), "reset_rl:H");
+        assert_eq!(registration_notice_limit("H"), "register_rl:H");
+        assert_eq!(email_verification_decoy("H"), "verify_email_decoy:H");
+        // Usernames are unique regardless of case.
+        assert_eq!(username_reservation("Bob"), "username_reserved:bob");
     }
 
     #[test]

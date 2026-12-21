@@ -55,6 +55,8 @@ pub enum MailTemplateKind {
     Verification,
     /// Password reset link.
     PasswordReset,
+    /// Notice that an address someone tried to register already has an account.
+    AccountExists,
 }
 
 impl MailTemplateKind {
@@ -64,6 +66,7 @@ impl MailTemplateKind {
         match self {
             Self::Verification => "verification_email",
             Self::PasswordReset => "password_reset_email",
+            Self::AccountExists => "account_exists_email",
         }
     }
 }
@@ -320,6 +323,16 @@ const fn builtin_templates(
             "You requested a password reset for {{app_name}}. Visit the link below to set a new password:\n{{action_url}}\n\nThis link will expire in {{expires_hours}} hour(s).\nIf you did not request this, you can ignore this email or contact {{support_email}}.",
             "<p>You requested a password reset for <strong>{{app_name}}</strong>. Click <a href=\"{{action_url}}\">here</a> to set a new password.</p><p>This link will expire in {{expires_hours}} hour(s).</p><p>If you did not request this, you can ignore this email or contact <a href=\"mailto:{{support_email}}\">{{support_email}}</a>.</p>",
         ),
+        (MailLocale::En, MailTemplateKind::AccountExists, false) => (
+            "{{app_name}}: You already have an account",
+            "Someone tried to create an account for {{app_name}} with this email address, but it already has one.\n\nIf this was you, sign in or reset your password at:\n{{action_url}}\nIf you never confirmed this address, use the link in the first email we sent you.\n\nIf this was not you, you can ignore this email. Your account has not changed.",
+            "<p>Someone tried to create an account for <strong>{{app_name}}</strong> with this email address, but it already has one.</p><p>If this was you, sign in or reset your password at <a href=\"{{action_url}}\">{{action_url}}</a>. If you never confirmed this address, use the link in the first email we sent you.</p><p>If this was not you, you can ignore this email. Your account has not changed.</p>",
+        ),
+        (MailLocale::En, MailTemplateKind::AccountExists, true) => (
+            "{{app_name}}: You already have an account",
+            "Someone tried to create an account for {{app_name}} with this email address, but it already has one.\n\nIf this was you, sign in or reset your password at:\n{{action_url}}\nIf you never confirmed this address, use the link in the first email we sent you.\n\nIf this was not you, you can ignore this email. Your account has not changed.\nNeed help? Contact {{support_email}}.",
+            "<p>Someone tried to create an account for <strong>{{app_name}}</strong> with this email address, but it already has one.</p><p>If this was you, sign in or reset your password at <a href=\"{{action_url}}\">{{action_url}}</a>. If you never confirmed this address, use the link in the first email we sent you.</p><p>If this was not you, you can ignore this email. Your account has not changed.</p><p>Need help? Contact <a href=\"mailto:{{support_email}}\">{{support_email}}</a>.</p>",
+        ),
         (MailLocale::Tr, MailTemplateKind::Verification, false) => (
             "{{app_name}}: E-posta adresinizi doğrulayın",
             "{{app_name}} hesabınız için e-posta adresinizi doğrulamak üzere aşağıdaki bağlantıyı ziyaret edin:\n{{action_url}}\n\nBu bağlantı {{expires_hours}} saat içinde sona erecektir.",
@@ -339,6 +352,16 @@ const fn builtin_templates(
             "{{app_name}}: Parolanızı sıfırlayın",
             "{{app_name}} hesabınız için parola sıfırlama talebinde bulundunuz. Yeni parola belirlemek için aşağıdaki bağlantıyı ziyaret edin:\n{{action_url}}\n\nBu bağlantı {{expires_hours}} saat içinde sona erecektir.\nBu talebi siz oluşturmadıysanız bu e-postayı yok sayabilir veya {{support_email}} ile iletişime geçebilirsiniz.",
             "<p><strong>{{app_name}}</strong> hesabınız için parola sıfırlama talebinde bulundunuz. Yeni parola belirlemek için <a href=\"{{action_url}}\">buraya tıklayın</a>.</p><p>Bu bağlantı {{expires_hours}} saat içinde sona erecektir.</p><p>Bu talebi siz oluşturmadıysanız bu e-postayı yok sayabilir veya <a href=\"mailto:{{support_email}}\">{{support_email}}</a> ile iletişime geçebilirsiniz.</p>",
+        ),
+        (MailLocale::Tr, MailTemplateKind::AccountExists, false) => (
+            "{{app_name}}: Zaten bir hesabınız var",
+            "Birisi bu e-posta adresiyle {{app_name}} hesabı oluşturmaya çalıştı, ancak bu adrese ait bir hesap zaten var.\n\nBu kişi sizseniz aşağıdaki adresten giriş yapın veya parolanızı sıfırlayın:\n{{action_url}}\nBu adresi hiç doğrulamadıysanız size gönderdiğimiz ilk e-postadaki bağlantıyı kullanın.\n\nBu kişi siz değilseniz bu e-postayı yok sayabilirsiniz. Hesabınızda bir değişiklik olmadı.",
+            "<p>Birisi bu e-posta adresiyle <strong>{{app_name}}</strong> hesabı oluşturmaya çalıştı, ancak bu adrese ait bir hesap zaten var.</p><p>Bu kişi sizseniz <a href=\"{{action_url}}\">{{action_url}}</a> adresinden giriş yapın veya parolanızı sıfırlayın. Bu adresi hiç doğrulamadıysanız size gönderdiğimiz ilk e-postadaki bağlantıyı kullanın.</p><p>Bu kişi siz değilseniz bu e-postayı yok sayabilirsiniz. Hesabınızda bir değişiklik olmadı.</p>",
+        ),
+        (MailLocale::Tr, MailTemplateKind::AccountExists, true) => (
+            "{{app_name}}: Zaten bir hesabınız var",
+            "Birisi bu e-posta adresiyle {{app_name}} hesabı oluşturmaya çalıştı, ancak bu adrese ait bir hesap zaten var.\n\nBu kişi sizseniz aşağıdaki adresten giriş yapın veya parolanızı sıfırlayın:\n{{action_url}}\nBu adresi hiç doğrulamadıysanız size gönderdiğimiz ilk e-postadaki bağlantıyı kullanın.\n\nBu kişi siz değilseniz bu e-postayı yok sayabilirsiniz. Hesabınızda bir değişiklik olmadı.\nYardım için: {{support_email}}",
+            "<p>Birisi bu e-posta adresiyle <strong>{{app_name}}</strong> hesabı oluşturmaya çalıştı, ancak bu adrese ait bir hesap zaten var.</p><p>Bu kişi sizseniz <a href=\"{{action_url}}\">{{action_url}}</a> adresinden giriş yapın veya parolanızı sıfırlayın. Bu adresi hiç doğrulamadıysanız size gönderdiğimiz ilk e-postadaki bağlantıyı kullanın.</p><p>Bu kişi siz değilseniz bu e-postayı yok sayabilirsiniz. Hesabınızda bir değişiklik olmadı.</p><p>Yardım için: <a href=\"mailto:{{support_email}}\">{{support_email}}</a></p>",
         ),
     }
 }

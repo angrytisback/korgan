@@ -38,6 +38,12 @@ pub enum AppEvent {
         token: String,
     },
 
+    /// Tells the owner of an existing account that someone tried to register its address.
+    SendAccountExistsEmail {
+        /// Recipient email address.
+        to: EmailAddress,
+    },
+
     /// Persists an immutable security audit trail entry.
     LogAudit(Box<AuditLog>),
 }
@@ -49,6 +55,7 @@ impl AppEvent {
         match self {
             Self::SendVerificationEmail { .. } => "verification_email",
             Self::SendPasswordResetEmail { .. } => "password_reset_email",
+            Self::SendAccountExistsEmail { .. } => "account_exists_email",
             Self::LogAudit(_) => "audit",
         }
     }
@@ -61,6 +68,10 @@ impl std::fmt::Debug for AppEvent {
                 .debug_struct("SendVerificationEmail")
                 .field("to", to)
                 .field("token", &"<redacted>")
+                .finish(),
+            Self::SendAccountExistsEmail { to } => f
+                .debug_struct("SendAccountExistsEmail")
+                .field("to", to)
                 .finish(),
             Self::SendPasswordResetEmail { to, .. } => f
                 .debug_struct("SendPasswordResetEmail")

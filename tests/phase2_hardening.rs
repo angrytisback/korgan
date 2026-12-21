@@ -1911,7 +1911,7 @@ async fn test_register_conflict_timing_anti_enumeration() -> TestResult {
         "Successful registration must not invoke dummy hash"
     );
 
-    // Conflict 1: Duplicate email must invoke compute_dummy_hash
+    // Duplicate email must look successful (KRG-SEC-35) and invoke compute_dummy_hash
     let cmd_dup_email = RegisterCommand {
         email: "alice_crypto@example.com".to_owned(),
         password: "StrongPassword123!".to_owned(),
@@ -1920,17 +1920,14 @@ async fn test_register_conflict_timing_anti_enumeration() -> TestResult {
         user_agent: None,
         request_id: RequestId::new(),
     };
-    match use_case.execute(cmd_dup_email).await {
-        Err(AppError::Conflict) => {}
-        other => return Err(format!("expected Conflict, got {other:?}").into()),
-    }
+    use_case.execute(cmd_dup_email).await?;
     assert_eq!(
         password_hasher.dummy_count.load(Ordering::SeqCst),
         1,
-        "Duplicate email conflict must invoke dummy hash calculation"
+        "Duplicate email must invoke dummy hash calculation"
     );
 
-    // Conflict 2: Duplicate username must invoke compute_dummy_hash
+    // Conflict: Duplicate username must invoke compute_dummy_hash
     let cmd_dup_username = RegisterCommand {
         email: "alice_crypto_new@example.com".to_owned(),
         password: "StrongPassword123!".to_owned(),

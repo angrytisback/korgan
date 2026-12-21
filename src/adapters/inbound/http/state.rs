@@ -214,7 +214,7 @@ fn build_auth_use_cases(
     event_bus: &EventBus,
 ) -> AuthUseCases {
     let auth = &ports.settings.auth;
-    let register = RegisterUserUseCase::new(
+    let mut register = RegisterUserUseCase::new(
         ports.user_repo.clone(),
         ports.password_hasher.clone(),
         ports.token_store.clone(),
@@ -222,6 +222,11 @@ fn build_auth_use_cases(
         event_bus.clone(),
         Duration::from_secs(auth.email_verification_ttl_secs),
     );
+    let rate_limit = &ports.settings.rate_limit;
+    if rate_limit.enabled {
+        register = register
+            .with_notice_limit(ports.rate_limiter.clone(), rate_limit.register_max_requests);
+    }
 
     let login_config = LoginConfig {
         max_failed_attempts: auth.max_failed_login_attempts,
@@ -477,7 +482,8 @@ fn build_session_user_admin_use_cases(
     );
 
     let get_profile = GetProfileUseCase::new(ports.user_repo.clone());
-    let update_profile = UpdateProfileUseCase::new(ports.user_repo.clone(), event_bus.clone());
+    let update_profile = UpdateProfileUseCase::new(ports.user_repo.clone(), event_bus.clone())
+        .with_username_reservations(ports.token_store.clone());
     let schedule_deletion = ScheduleDeletionUseCase::new(
         ports.user_repo.clone(),
         ports.session_repo.clone(),

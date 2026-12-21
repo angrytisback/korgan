@@ -1090,7 +1090,9 @@ async fn test_register_user_flow() -> TestResult {
     assert!(res.verification_required);
 
     // User is in repository
-    let created = user_repo.find_by_id(&res.user_id).await?;
+    let created = user_repo
+        .find_by_email(&EmailAddress::parse("alice@example.com")?)
+        .await?;
     assert!(created.is_some());
 
     // 3. Email verification token created
@@ -1104,7 +1106,7 @@ async fn test_register_user_flow() -> TestResult {
     }
     assert!(email_dispatched);
 
-    // 4. Duplicate registration rejected with Conflict
+    // 4. A taken address gets the same answer, without revealing the account (KRG-SEC-35)
     let dup_cmd = RegisterCommand {
         email: "alice@example.com".to_owned(),
         password: "AnotherPassword123!".to_owned(),
@@ -1113,10 +1115,8 @@ async fn test_register_user_flow() -> TestResult {
         user_agent: None,
         request_id: RequestId::new(),
     };
-    match use_case.execute(dup_cmd).await {
-        Err(AppError::Conflict) => {}
-        other => return Err(format!("expected Conflict error, got {other:?}").into()),
-    }
+    let dup = use_case.execute(dup_cmd).await?;
+    assert_eq!(format!("{dup:?}"), format!("{res:?}"));
 
     Ok(())
 }
@@ -1150,7 +1150,7 @@ async fn test_register_timing_mitigation_on_duplicate_email_and_username() -> Te
     use_case.execute(initial_cmd).await?;
     assert_eq!(password_hasher.dummy_calls.load(Ordering::SeqCst), 0);
 
-    // 2. Duplicate email attempt: must return Conflict AND trigger compute_dummy_hash
+    // 2. Duplicate email attempt: must look successful AND trigger compute_dummy_hash
     let dup_email_cmd = RegisterCommand {
         email: "bob@example.com".to_owned(),
         password: "ValidPassword123!".to_owned(),
@@ -1159,10 +1159,7 @@ async fn test_register_timing_mitigation_on_duplicate_email_and_username() -> Te
         user_agent: None,
         request_id: RequestId::new(),
     };
-    match use_case.execute(dup_email_cmd).await {
-        Err(AppError::Conflict) => {}
-        other => return Err(format!("expected Conflict, got {other:?}").into()),
-    }
+    use_case.execute(dup_email_cmd).await?;
     assert_eq!(
         password_hasher.dummy_calls.load(Ordering::SeqCst),
         1,
@@ -1256,7 +1253,7 @@ async fn test_login_timing_mitigation_and_lockout() -> TestResult {
         }
     }
 
-    // 4. 4th attempt: account is locked, returns Forbidden
+    // 4. 4th attempt: account is locked, but the answer does not say so (KRG-SEC-35)
     let attempt_4 = LoginCommand {
         email: "bob@example.com".to_owned(),
         password: "CorrectPassword123!".to_owned(),
@@ -1266,8 +1263,8 @@ async fn test_login_timing_mitigation_and_lockout() -> TestResult {
         request_id: RequestId::new(),
     };
     match use_case.execute(attempt_4).await {
-        Err(AppError::Forbidden) => {}
-        other => return Err(format!("expected Forbidden (locked), got {other:?}").into()),
+        Err(AppError::InvalidCredentials) => {}
+        other => return Err(format!("expected InvalidCredentials (locked), got {other:?}").into()),
     }
 
     Ok(())
@@ -3085,7 +3082,7 @@ async fn test_mfa_verify_brute_force_lockout_and_login_does_not_reset_attempts()
         "Account must be locked after 3 failed MFA attempts!"
     );
 
-    // Step 3: Now any further login attempt must be rejected with Forbidden (locked)!
+    // Step 3: Now any further login attempt must be rejected, even with the right password!
     let l4 = login_uc
         .execute(LoginCommand {
             email: "mfa_bruteforce@example.com".to_owned(),
@@ -3097,7 +3094,7 @@ async fn test_mfa_verify_brute_force_lockout_and_login_does_not_reset_attempts()
         })
         .await;
     assert!(
-        matches!(l4, Err(AppError::Forbidden)),
+        matches!(l4, Err(AppError::InvalidCredentials)),
         "Locked account cannot initiate new logins!"
     );
 
@@ -3268,8 +3265,8 @@ async fn test_ban_user_concurrent_with_login_race_condition() -> TestResult {
         })
         .await;
 
-    // Login must fail with Forbidden because user is Suspended
-    assert!(matches!(login_res, Err(AppError::Forbidden)));
+    // Login must fail because the user is Suspended
+    assert!(matches!(login_res, Err(AppError::InvalidCredentials)));
 
     // User status in DB must remain Suspended (not overwritten by stale login object!)
     let u_after = user_repo
@@ -3512,7 +3509,7 @@ async fn test_concurrent_failed_logins_atomic_counter_and_lockout() -> TestResul
         "Account must be locked after 10 failed attempts exceeding max_failed_attempts = 5"
     );
 
-    // Subsequent 11th login attempt must be rejected with Forbidden due to account lockout
+    // Subsequent 11th login attempt must be rejected due to account lockout
     let r11 = login_uc
         .execute(LoginCommand {
             email: "victim@example.com".to_owned(),
@@ -3524,8 +3521,8 @@ async fn test_concurrent_failed_logins_atomic_counter_and_lockout() -> TestResul
         })
         .await;
     assert!(
-        matches!(r11, Err(AppError::Forbidden)),
-        "Locked account must reject subsequent login attempts with Forbidden, but got {r11:?}"
+        matches!(r11, Err(AppError::InvalidCredentials)),
+        "Locked account must reject subsequent login attempts, but got {r11:?}"
     );
 
     Ok(())
@@ -3910,7 +3907,7 @@ async fn test_orphan_session_and_unban_race_prevented() -> TestResult {
     banned_user.status = korgan::domain::entities::AccountStatus::Suspended;
     user_repo.update(&banned_user).await?;
 
-    // Attempt login: session creation must be blocked atomically, and error must be Forbidden (not Conflict or Ok)
+    // Attempt login: session creation must be blocked atomically, and the error must be the uniform one (not Conflict or Ok)
     let login_res = login_uc
         .execute(LoginCommand {
             email: "race_victim@example.com".to_owned(),
@@ -3923,8 +3920,8 @@ async fn test_orphan_session_and_unban_race_prevented() -> TestResult {
         .await;
 
     assert!(
-        matches!(login_res, Err(AppError::Forbidden)),
-        "Concurrent ban must cause login to fail with Forbidden, got {login_res:?}"
+        matches!(login_res, Err(AppError::InvalidCredentials)),
+        "Concurrent ban must cause login to fail, got {login_res:?}"
     );
 
     // Verify user status remains Suspended in database (NOT reverted by record_successful_login / update)
@@ -5787,5 +5784,194 @@ async fn sec_34_reset_mails_to_one_mailbox_are_limited_across_clients() -> TestR
         tokens.contains_key(&format!("reset_password:{}", hash_token(last))),
         "over-budget requests must not burn the link the victim received"
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// KRG-SEC-35: neither login nor registration reveals whether an address has an account
+// ---------------------------------------------------------------------------
+
+/// Every refusal looks like a wrong password, even with the right one; only the audit
+/// entry keeps the reason.
+#[tokio::test]
+async fn sec_35_login_does_not_reveal_the_state_of_an_account() -> TestResult {
+    let user_repo = Arc::new(MockUserRepository::default());
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let (event_bus, mut rx) = EventBus::new(100);
+    let use_case = LoginUseCase::new(
+        user_repo.clone(),
+        Arc::new(MockSessionRepository::default()),
+        hasher.clone(),
+        Arc::new(MockTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        Arc::new(MockRateLimiter::default()),
+        event_bus,
+        LoginConfig::default(),
+    );
+
+    let hash = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+    let states = [
+        ("unverified", AccountStatus::Unverified, false),
+        ("suspended", AccountStatus::Suspended, false),
+        ("deleting", AccountStatus::PendingDeletion, false),
+        ("locked", AccountStatus::Active, true),
+    ];
+    for (name, status, locked) in states {
+        let mut user = User::new(
+            EmailAddress::parse(format!("{name}@example.com"))?,
+            None,
+            hash.clone(),
+        );
+        user.status = status;
+        user.locked_until = locked.then(|| Utc::now() + chrono::Duration::minutes(15));
+        user_repo.create(&user).await?;
+    }
+
+    for name in ["unknown", "unverified", "suspended", "deleting", "locked"] {
+        let refused = use_case
+            .execute(login_from(
+                "192.0.2.35",
+                &format!("{name}@example.com"),
+                "CorrectPassword123!",
+            )?)
+            .await;
+        assert!(
+            matches!(refused, Err(AppError::InvalidCredentials)),
+            "{name}: {refused:?}"
+        );
+    }
+
+    let mut reasons = HashSet::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::LogAudit(entry) = event {
+            reasons.insert(entry.metadata["reason"].to_string());
+        }
+    }
+    assert!(
+        reasons.len() >= 4,
+        "the audit log must keep telling the reasons apart: {reasons:?}"
+    );
+    Ok(())
+}
+
+struct RegisterSetup {
+    users: Arc<MockUserRepository>,
+    tokens: Arc<MockTokenStore>,
+    use_case: RegisterUserUseCase,
+    events: tokio::sync::mpsc::Receiver<AppEvent>,
+}
+
+/// A registration use case with one existing account, `owner@example.com`.
+async fn register_setup() -> Result<RegisterSetup, Box<dyn std::error::Error>> {
+    let users = Arc::new(MockUserRepository::default());
+    let tokens = Arc::new(MockTokenStore::default());
+    let (event_bus, events) = EventBus::new(100);
+    let mut owner = User::new(EmailAddress::parse("owner@example.com")?, None, None);
+    owner.status = AccountStatus::Active;
+    users.create(&owner).await?;
+    let use_case = RegisterUserUseCase::new(
+        users.clone(),
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        tokens.clone(),
+        Arc::new(MockHibpClient::default()),
+        event_bus,
+        Duration::from_secs(86400),
+    )
+    .with_notice_limit(Arc::new(MockRateLimiter::default()), 2);
+    Ok(RegisterSetup {
+        users,
+        tokens,
+        use_case,
+        events,
+    })
+}
+
+fn registration(email: &str, username: Option<&str>) -> RegisterCommand {
+    RegisterCommand {
+        email: email.to_owned(),
+        password: "StrongPassword123!".to_owned(),
+        username: username.map(str::to_owned),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    }
+}
+
+/// The owner gets a notice without any token, a limited number of times.
+#[tokio::test]
+async fn sec_35_registering_a_taken_address_only_informs_its_owner() -> TestResult {
+    let mut setup = register_setup().await?;
+    for _ in 0..5 {
+        let taken = setup
+            .use_case
+            .execute(registration("owner@example.com", None))
+            .await?;
+        assert_eq!(taken.email, "owner@example.com");
+        assert_eq!(taken.status, AccountStatus::Unverified);
+        assert!(taken.verification_required);
+    }
+
+    let (mut notices, mut blocked) = (0, 0);
+    while let Ok(event) = setup.events.try_recv() {
+        match event {
+            AppEvent::SendAccountExistsEmail { to } => {
+                assert_eq!(to.as_str(), "owner@example.com");
+                notices += 1;
+            }
+            AppEvent::LogAudit(entry) => {
+                assert_eq!(entry.metadata["reason"], "email_already_registered");
+                blocked += 1;
+            }
+            other => return Err(format!("unexpected event {other:?}").into()),
+        }
+    }
+    assert_eq!(notices, 2, "one mailbox must not be flooded");
+    assert_eq!(blocked, 5, "every attempt is audited");
+    Ok(())
+}
+
+/// Repeating the username must not tell a taken address from a new one: in both cases it is
+/// taken afterwards, for registrations and for renames, whatever its case.
+#[tokio::test]
+async fn sec_35_the_username_does_not_reveal_a_taken_address_either() -> TestResult {
+    let setup = register_setup().await?;
+    let mut other = User::new(EmailAddress::parse("other@example.com")?, None, None);
+    other.status = AccountStatus::Active;
+    setup.users.create(&other).await?;
+    let rename = UpdateProfileUseCase::new(setup.users.clone(), EventBus::new(16).0)
+        .with_username_reservations(setup.tokens.clone());
+
+    for (address, name, name_again) in [
+        ("fresh@example.com", "probe_new", "probe_new"),
+        ("owner@example.com", "probe_taken", "PROBE_taken"),
+    ] {
+        setup
+            .use_case
+            .execute(registration(address, Some(name)))
+            .await?;
+        let repeated = setup
+            .use_case
+            .execute(registration("probe2@example.com", Some(name_again)))
+            .await;
+        assert!(
+            matches!(repeated, Err(AppError::Conflict)),
+            "{address}: {repeated:?}"
+        );
+        let renamed = rename
+            .execute(UpdateProfileCommand {
+                user_id: other.id,
+                username: Some(name_again.to_owned()),
+                ip_address: None,
+                user_agent: None,
+                request_id: RequestId::new(),
+            })
+            .await;
+        assert!(
+            matches!(renamed, Err(AppError::Conflict)),
+            "{address}: {renamed:?}"
+        );
+    }
     Ok(())
 }
