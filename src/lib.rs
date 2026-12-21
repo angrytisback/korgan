@@ -13,7 +13,10 @@ pub mod security;
 pub mod telemetry;
 
 use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -25,8 +28,10 @@ use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::time::Sleep;
 use tower::ServiceExt as _;
 
 pub use crate::adapters::inbound::cli;
@@ -91,6 +96,100 @@ where
     serve_with_header_timeout(listener, app, shutdown, grace, HEADER_READ_TIMEOUT).await
 }
 
+/// First bytes of every HTTP/2 connection (RFC 9113 section 3.4).
+const HTTP2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// A stream that fails with `TimedOut` unless the client reveals its protocol in time.
+///
+/// hyper's `header_read_timeout` belongs to the HTTP/1 state machine, which only exists once
+/// the protocol is known. Protocol detection itself waits without a limit for as long as the
+/// bytes received so far (possibly none) are a prefix of the HTTP/2 preface, so an idle
+/// socket would be held forever.
+struct DetectionDeadline<S> {
+    stream: S,
+    /// `None` once detection is over; the stream is a plain pass-through from then on.
+    deadline: Option<Pin<Box<Sleep>>>,
+    /// How many preface bytes the client has sent so far.
+    matched: usize,
+}
+
+impl<S> DetectionDeadline<S> {
+    fn new(stream: S, limit: Duration) -> Self {
+        Self {
+            stream,
+            deadline: Some(Box::pin(tokio::time::sleep(limit))),
+            matched: 0,
+        }
+    }
+
+    /// Accounts for newly received bytes and disarms the deadline once they settle the protocol.
+    fn observe(&mut self, received: &[u8]) {
+        let expected = HTTP2_PREFACE.get(self.matched..).unwrap_or_default();
+        let still_ambiguous = received.len() < expected.len() && expected.starts_with(received);
+        if still_ambiguous {
+            self.matched = self.matched.saturating_add(received.len());
+        } else {
+            self.deadline = None;
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for DetectionDeadline<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let already_filled = buf.filled().len();
+        let polled = Pin::new(&mut this.stream).poll_read(cx, buf);
+        let Some(deadline) = this.deadline.as_mut() else {
+            return polled;
+        };
+        match polled {
+            Poll::Ready(Ok(())) => {
+                let received = buf.filled().get(already_filled..).unwrap_or_default();
+                this.observe(received);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Pending if deadline.as_mut().poll(cx).is_ready() => {
+                Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+            }
+            other => other,
+        }
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for DetectionDeadline<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().stream).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().stream).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().stream).poll_shutdown(cx)
+    }
+}
+
 /// Like [`serve`], with an explicit request-head read timeout.
 ///
 /// # Errors
@@ -141,6 +240,7 @@ where
                 .layer(Extension(ConnectInfo(peer)))
                 .map_request(|request: Request<Incoming>| request.map(Body::new)),
         );
+        let stream = DetectionDeadline::new(stream, header_read_timeout);
         let connection = graceful.watch(
             builder
                 .serve_connection_with_upgrades(TokioIo::new(stream), service)

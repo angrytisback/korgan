@@ -72,3 +72,39 @@ async fn well_behaved_clients_are_unaffected_and_shutdown_is_graceful() -> TestR
     assert!(refused, "listener must be closed after shutdown");
     Ok(())
 }
+
+/// Returns how long the server kept `stream` open after `prefix` was sent.
+async fn time_until_closed(
+    addr: std::net::SocketAddr,
+    prefix: &[u8],
+) -> Result<Option<Duration>, Box<dyn std::error::Error>> {
+    let mut slow = TcpStream::connect(addr).await?;
+    if !prefix.is_empty() {
+        slow.write_all(prefix).await?;
+    }
+    let started = Instant::now();
+    let mut buf = Vec::new();
+    // Reads until EOF; an HTTP/2 server may send a SETTINGS frame first.
+    match tokio::time::timeout(Duration::from_secs(4), slow.read_to_end(&mut buf)).await {
+        Ok(_) => Ok(Some(started.elapsed())),
+        Err(_) => Ok(None),
+    }
+}
+
+/// KRG-SEC-30: the request-head timeout belongs to the HTTP/1 state machine,
+/// which only starts once the protocol has been detected. A client that sends
+/// nothing, or a strict prefix of the HTTP/2 preface, must not be able to pin
+/// a socket and a task forever before that point.
+#[tokio::test]
+async fn sec_30_connection_silent_before_protocol_detection_is_closed() -> TestResult {
+    let (addr, _stop) = start(Duration::from_millis(500)).await?;
+    for (label, prefix) in [
+        ("no bytes at all", &b""[..]),
+        ("one preface byte", &b"P"[..]),
+        ("partial preface", &b"PRI * HTTP/2.0\r\n\r\nSM"[..]),
+    ] {
+        let closed = time_until_closed(addr, prefix).await?;
+        assert!(closed.is_some(), "{label}: connection was never closed");
+    }
+    Ok(())
+}
