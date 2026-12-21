@@ -71,7 +71,7 @@ pub struct BanUserCommand {
     /// Identifier of the user being banned.
     pub user_id: UserId,
     /// Optional administrative reason for ban.
-    #[validate(length(max = 256))]
+    #[validate(length(max = 256), custom(function = "super::printable_text"))]
     pub reason: Option<String>,
     /// Identifier of the admin performing the ban.
     pub actor_id: UserId,

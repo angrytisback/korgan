@@ -5632,3 +5632,37 @@ async fn sec_26_login_budget_is_shared_by_an_ipv6_64() -> TestResult {
     assert_eq!(limited, 5, "address rotation inside a /64 evaded the limit");
     Ok(())
 }
+
+/// KRG-SEC-29: `audit_logs` is append-only, so an unauthenticated caller must not
+/// be able to store arbitrarily large headers in it.
+#[tokio::test]
+async fn sec_29_failed_login_audit_entry_bounds_the_user_agent() -> TestResult {
+    use korgan::application::workers::AppEvent;
+
+    let (event_bus, mut rx) = EventBus::new(100);
+    let use_case = LoginUseCase::new(
+        Arc::new(MockUserRepository::default()),
+        Arc::new(MockSessionRepository::default()),
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        Arc::new(MockTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        Arc::new(MockRateLimiter::default()),
+        event_bus,
+        LoginConfig::default(),
+    );
+    let mut cmd = login_from("192.0.2.1", "ghost@example.com", "SomePassword123!")?;
+    cmd.user_agent = Some("A".repeat(400_000));
+    let _ = use_case.execute(cmd).await;
+
+    let mut seen = 0;
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::LogAudit(entry) = event {
+            seen += 1;
+            let stored = entry.user_agent.as_deref().unwrap_or_default().len();
+            assert!(stored <= 512, "{stored} bytes of User-Agent were audited");
+            assert!(stored > 0, "the header is truncated, not dropped");
+        }
+    }
+    assert_eq!(seen, 1);
+    Ok(())
+}

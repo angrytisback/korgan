@@ -1840,3 +1840,34 @@ async fn sec_28_stale_session_update_never_revives_a_revoked_session() -> TestRe
 
     db.drop_db().await
 }
+
+/// KRG-SEC-29: PostgreSQL text cannot hold NUL, so an unfiltered label from a JSON
+/// body turned a valid login into a 500.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn sec_29_nul_in_the_device_name_does_not_break_session_creation() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let sessions = PostgresSessionRepository::new(db.pool.clone());
+    let mut user = new_user(29)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+
+    let session = Session::new(
+        user.id,
+        "sec-29-hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        None,
+        Some("Lap\u{0}top".to_owned()),
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&session).await?;
+    let stored = sessions
+        .find_by_id(&session.id)
+        .await?
+        .ok_or("session missing")?;
+    assert_eq!(stored.device_name.as_deref(), Some("Laptop"));
+
+    db.drop_db().await
+}

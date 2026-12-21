@@ -28,11 +28,14 @@ pub struct PasskeyRegistrationFinishCommand {
     /// Challenge identifier obtained during registration start.
     pub challenge_id: Uuid,
     /// Optional user-provided device label (e.g. ``"Work MacBook"``, ``"YubiKey 5C"``).
-    #[validate(length(
-        min = 1,
-        max = 100,
-        message = "passkey name must be between 1 and 100 characters"
-    ))]
+    #[validate(
+        length(
+            min = 1,
+            max = 100,
+            message = "passkey name must be between 1 and 100 characters"
+        ),
+        custom(function = "super::printable_text")
+    )]
     pub name: Option<String>,
     /// WebAuthn public key credential response produced by the authenticator.
     pub credential: RegisterPublicKeyCredential,

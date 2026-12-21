@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::domain::client_text;
 use crate::domain::value_objects::{AuditLogId, RequestId, UserId};
 
 /// Hex characters lookup table for zero-allocation hexadecimal formatting.
@@ -169,7 +170,7 @@ impl AuditLog {
             id: AuditLogId::new(),
             user_id,
             actor_ip,
-            user_agent,
+            user_agent: client_text::bounded(user_agent, client_text::MAX_USER_AGENT_BYTES),
             request_id,
             event_type: event_type.into(),
             event_status,

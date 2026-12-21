@@ -3,6 +3,7 @@
 //! This module (and everything below it) MUST NOT depend on `axum`, `http`,
 //! `sqlx` or any Redis client.
 
+pub mod client_text;
 pub mod entities;
 pub mod errors;
 pub mod time;

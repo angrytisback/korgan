@@ -7,6 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
+use crate::domain::client_text;
 use crate::domain::value_objects::{SessionId, TokenFamilyId, UserId};
 
 /// Stateful Session entity backed by the `sessions` table.
@@ -84,8 +85,8 @@ impl Session {
             user_id,
             token_family_id: TokenFamilyId::new(),
             refresh_token_hash,
-            user_agent,
-            device_name,
+            user_agent: client_text::bounded(user_agent, client_text::MAX_USER_AGENT_BYTES),
+            device_name: client_text::bounded(device_name, client_text::MAX_DEVICE_NAME_BYTES),
             ip_address,
             is_replaced: false,
             last_active_at: now,
@@ -163,7 +164,7 @@ impl Session {
             user_id: self.user_id,
             token_family_id: self.token_family_id,
             refresh_token_hash: new_refresh_token_hash,
-            user_agent,
+            user_agent: client_text::bounded(user_agent, client_text::MAX_USER_AGENT_BYTES),
             device_name: self.device_name.clone(),
             ip_address,
             is_replaced: false,
@@ -196,7 +197,7 @@ impl Session {
             self.ip_address = ip;
         }
         if let Some(ua) = user_agent {
-            self.user_agent = Some(ua);
+            self.user_agent = client_text::bounded(Some(ua), client_text::MAX_USER_AGENT_BYTES);
         }
     }
 }
