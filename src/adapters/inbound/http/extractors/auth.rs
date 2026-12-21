@@ -323,15 +323,14 @@ fn extract_token(parts: &Parts, mode: TokenDeliveryMode) -> Result<&str, ApiErro
     //    the unprefixed legacy name is deliberately ignored to defeat cookie tossing)
     let cookie_token = parts
         .headers
-        .get(http::header::COOKIE)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|cookies| {
-            cookies
-                .split(';')
-                .filter_map(|c| c.trim().strip_prefix("__Host-access_token="))
-                .map(str::trim)
-                .find(|t| !t.is_empty())
-        });
+        // HTTP/2 clients may split cookies over several header fields.
+        .get_all(http::header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|c| c.trim().strip_prefix("__Host-access_token="))
+        .map(str::trim)
+        .find(|t| !t.is_empty());
 
     match (mode, bearer, cookie_token) {
         // Hybrid requests mixing both channels are rejected outright so a
@@ -981,6 +980,33 @@ mod tests {
             .err()
             .ok_or("hybrid Bearer+cookie request must be rejected")?;
         assert_eq!(err.kind(), ErrorKind::Unauthenticated);
+        Ok(())
+    }
+
+    /// KRG-SEC-31: HTTP/2 clients may split cookies over several header fields
+    /// (RFC 9113 section 8.2.3). The session cookie must be seen in any of them, or
+    /// the hybrid-credential rejection can be bypassed by moving it.
+    #[test]
+    fn sec_31_access_cookie_is_found_in_every_cookie_header_line() -> TestResult {
+        let split = |bearer: Option<&str>| -> Result<Parts, http::Error> {
+            let mut req = Request::builder()
+                .header(COOKIE, "theme=dark")
+                .header(COOKIE, "__Host-access_token=victim.session.token");
+            if let Some(value) = bearer {
+                req = req.header(AUTHORIZATION, value);
+            }
+            Ok(req.body(())?.into_parts().0)
+        };
+
+        let parts = split(None)?;
+        let token = extract_token(&parts, TokenDeliveryMode::Dual).map_err(|_| "cookie missed")?;
+        assert_eq!(token, "victim.session.token");
+
+        let hybrid = split(Some("Bearer attacker.chosen.token"))?;
+        assert!(
+            extract_token(&hybrid, TokenDeliveryMode::Dual).is_err(),
+            "hybrid Bearer+cookie request was accepted"
+        );
         Ok(())
     }
 

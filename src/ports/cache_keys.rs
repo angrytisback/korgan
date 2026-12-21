@@ -7,6 +7,7 @@
 //! contract and must not change without a migration.
 
 use std::fmt::Display;
+use std::net::{IpAddr, Ipv6Addr};
 
 /// Prefix of the revoked-session markers (`blacklist:session:<session id>`).
 pub const SESSION_BLACKLIST_PREFIX: &str = "blacklist:session:";
@@ -97,6 +98,45 @@ pub fn passkey_registration_challenge(user_id: impl Display, challenge_id: impl 
     format!("passkey:reg:{user_id}:{challenge_id}")
 }
 
+/// The part of a client address a rate-limit budget is attached to.
+///
+/// IPv4 (also IPv4-mapped IPv6) counts per address. IPv6 counts per /64: that is the smallest
+/// block a customer is assigned, so a per-address budget could be escaped by using the next of
+/// 2^64 addresses for every request.
+fn rate_limit_client(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let network = Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64));
+            format!("{network}/64")
+        }
+    }
+}
+
+/// Global per-client request budget.
+#[must_use]
+pub fn http_rate_limit(client: IpAddr) -> String {
+    format!("http_rl:{}", rate_limit_client(client))
+}
+
+/// Per-client budget of one sensitive endpoint.
+#[must_use]
+pub fn endpoint_rate_limit(bucket: &str, client: IpAddr) -> String {
+    format!("ep_rl:{bucket}:{}", rate_limit_client(client))
+}
+
+/// Per-client login budget.
+#[must_use]
+pub fn login_rate_limit(client: IpAddr) -> String {
+    format!("login_ip:{}", rate_limit_client(client))
+}
+
+/// Per-mailbox budget of password-reset e-mails, whichever client asks for them.
+#[must_use]
+pub fn password_reset_account_limit(email_hash: impl Display) -> String {
+    format!("reset_rl:{email_hash}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +156,30 @@ mod tests {
         assert_eq!(password_reset_latest_decoy("H"), "reset_latest_decoy:H");
         assert_eq!(passkey_login_challenge("C"), "passkey:login:C");
         assert_eq!(passkey_registration_challenge("U", "C"), "passkey:reg:U:C");
+        assert_eq!(password_reset_account_limit("H"), "reset_rl:H");
+    }
+
+    #[test]
+    fn rate_limit_keys_group_ipv6_by_64_and_ipv4_by_address() {
+        let cases = [
+            ("198.51.100.42", "198.51.100.42"),
+            ("::ffff:198.51.100.42", "198.51.100.42"),
+            ("2001:db8:1:2::1", "2001:db8:1:2::/64"),
+            ("2001:db8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"),
+            ("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+            ("::1", "::/64"),
+        ];
+        for (address, client) in cases {
+            let Ok(ip) = address.parse::<IpAddr>() else {
+                unreachable!("test address");
+            };
+            assert_eq!(http_rate_limit(ip), format!("http_rl:{client}"));
+            assert_eq!(login_rate_limit(ip), format!("login_ip:{client}"));
+            assert_eq!(
+                endpoint_rate_limit("register", ip),
+                format!("ep_rl:register:{client}")
+            );
+        }
     }
 
     #[test]

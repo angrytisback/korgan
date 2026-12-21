@@ -134,7 +134,7 @@ impl LoginUseCase {
     async fn execute_internal(&self, cmd: LoginCommand) -> Result<LoginOutcome, AppError> {
         cmd.validate()?;
 
-        let rate_limit_key = format!("login_ip:{}", cmd.ip_address);
+        let rate_limit_key = cache_keys::login_rate_limit(cmd.ip_address);
         self.check_rate_limit(&rate_limit_key, &cmd).await?;
 
         let now = Utc::now();

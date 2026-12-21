@@ -9,6 +9,9 @@ use http::request::Parts;
 use crate::adapters::inbound::http::state::AppState;
 use crate::domain::value_objects::RequestId;
 
+static X_FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
+static X_REAL_IP: http::HeaderName = http::HeaderName::from_static("x-real-ip");
+
 /// Classification of the calling client application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClientType {
@@ -124,7 +127,7 @@ impl FromRequestParts<AppState> for ClientMetadata {
 /// one of the configured trusted proxy CIDRs. Otherwise, the direct socket
 /// peer IP is returned unchanged.
 #[must_use]
-pub(crate) fn resolve_client_ip(
+pub fn resolve_client_ip(
     headers: &http::HeaderMap,
     peer_ip: Option<IpAddr>,
     settings: &crate::config::Settings,
@@ -146,37 +149,62 @@ pub(crate) fn resolve_client_ip(
     if peer_trusted {
         if let Some(ref header_name) = settings.server.trusted_proxy_header {
             let trimmed = header_name.trim();
-            if let Ok(name) = http::HeaderName::from_bytes(trimmed.as_bytes())
-                && let Some(val) = headers.get(&name)
-                && let Ok(s) = val.to_str()
-            {
-                let parsed = if trimmed.eq_ignore_ascii_case("x-forwarded-for") {
-                    client_from_forwarded_chain(s, &is_trusted_hop)
+            if let Ok(name) = http::HeaderName::from_bytes(trimmed.as_bytes()) {
+                let parsed = if name == X_FORWARDED_FOR {
+                    client_from_forwarded_headers(headers, &is_trusted_hop)
                 } else {
-                    s.trim().parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+                    client_from_single_header(headers, &name)
                 };
                 if let Some(ip) = parsed {
                     return ip;
                 }
             }
         } else if settings.rate_limit.trust_proxy_headers {
-            if let Some(forwarded) = headers.get("x-forwarded-for")
-                && let Ok(s) = forwarded.to_str()
-                && let Some(ip) = client_from_forwarded_chain(s, &is_trusted_hop)
-            {
+            // `X-Real-IP` is only for proxies that send no `X-Forwarded-For` at all. When a
+            // chain is present but unusable, the other header may be the client's own.
+            let parsed = if headers.contains_key(&X_FORWARDED_FOR) {
+                client_from_forwarded_headers(headers, &is_trusted_hop)
+            } else {
+                client_from_single_header(headers, &X_REAL_IP)
+            };
+            if let Some(ip) = parsed {
                 return ip;
-            }
-
-            if let Some(real_ip) = headers.get("x-real-ip")
-                && let Ok(s) = real_ip.to_str()
-                && let Ok(ip) = s.trim().parse::<IpAddr>()
-            {
-                return ip.to_canonical();
             }
         }
     }
 
     fallback
+}
+
+/// Resolves the client from every `X-Forwarded-For` line of the request.
+///
+/// Repeated lines form one comma-separated list in order of appearance (RFC 9110 section 5.3).
+/// Some proxies append a line instead of extending the client's, so reading only the first
+/// line would return whatever the client sent.
+fn client_from_forwarded_headers(
+    headers: &http::HeaderMap,
+    is_trusted_hop: &dyn Fn(IpAddr) -> bool,
+) -> Option<IpAddr> {
+    let lines = headers
+        .get_all(&X_FORWARDED_FOR)
+        .iter()
+        .map(http::HeaderValue::to_str)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    client_from_forwarded_chain(&lines.join(","), is_trusted_hop)
+}
+
+/// Reads a header that carries exactly one address (`X-Real-IP`, `CF-Connecting-IP`, ...).
+///
+/// A repeated header is ambiguous (one of the values is the client's own), so it is refused
+/// and the caller falls back to the socket peer.
+fn client_from_single_header(headers: &http::HeaderMap, name: &http::HeaderName) -> Option<IpAddr> {
+    let mut values = headers.get_all(name).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return None;
+    };
+    let ip = value.to_str().ok()?.trim().parse::<IpAddr>().ok()?;
+    Some(ip.to_canonical())
 }
 
 /// Resolves the client address from an `X-Forwarded-For` chain.
@@ -235,6 +263,20 @@ mod tests {
     fn forwarded_chain_ignores_spoofed_left_prefix() {
         let got = client_from_forwarded_chain("1.1.1.1, 203.0.113.9, 10.0.0.2", &private_10);
         assert_eq!(got, Some(ip("203.0.113.9")));
+    }
+
+    #[test]
+    fn sec_27_repeated_single_value_header_is_refused() {
+        let name = http::HeaderName::from_static("cf-connecting-ip");
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(client_from_single_header(&headers, &name), None);
+        headers.append(&name, http::HeaderValue::from_static(" 203.0.113.9 "));
+        assert_eq!(
+            client_from_single_header(&headers, &name),
+            Some(ip("203.0.113.9"))
+        );
+        headers.append(&name, http::HeaderValue::from_static("1.1.1.1"));
+        assert_eq!(client_from_single_header(&headers, &name), None);
     }
 
     #[test]

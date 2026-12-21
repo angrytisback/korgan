@@ -2016,6 +2016,106 @@ async fn test_rate_limit_ip_spoofing_via_x_forwarded_for() -> TestResult {
     Ok(())
 }
 
+/// Records every rate-limit key the HTTP layer consumes.
+#[derive(Default)]
+struct KeyRecorder {
+    keys: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl RateLimiterPort for KeyRecorder {
+    async fn check_and_increment(
+        &self,
+        key: &str,
+        limit: u32,
+        _window: Duration,
+    ) -> Result<RateLimitStatus, PortError> {
+        self.keys
+            .lock()
+            .map_err(|e| PortError::cache(e.to_string()))?
+            .push(key.to_string());
+        Ok(RateLimitStatus {
+            allowed: true,
+            limit,
+            remaining: limit.saturating_sub(1),
+            reset_epoch_secs: 0,
+            retry_after_secs: None,
+        })
+    }
+    async fn reset(&self, _key: &str) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+/// Sends one request from `peer` and returns the global rate-limit key it consumed.
+async fn global_rate_limit_key(
+    peer: std::net::IpAddr,
+    headers: &[(&str, &str)],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let recorder = Arc::new(KeyRecorder::default());
+    let app = setup_test_app_with_rate_limiter(recorder.clone(), true)?;
+    let mut builder = Request::builder()
+        .method(Method::GET)
+        .uri("/.well-known/jwks.json");
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let mut req = builder.body(Body::empty())?;
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer, 12345,
+        )));
+    let res = send_request(&app, req).await?;
+    assert_eq!(res.status(), StatusCode::OK);
+    let keys = recorder.keys.lock().map_err(|e| e.to_string())?.clone();
+    keys.into_iter().next().ok_or_else(|| "no key".into())
+}
+
+/// KRG-SEC-26: one IPv6 customer controls at least a whole /64, so a budget per
+/// /128 address is no budget at all.
+#[tokio::test]
+async fn sec_26_ipv6_addresses_of_one_64_share_a_rate_limit_bucket() -> TestResult {
+    let first = global_rate_limit_key("2001:db8:1:2::1".parse()?, &[]).await?;
+    let rotated = global_rate_limit_key("2001:db8:1:2:dead:beef:0:7".parse()?, &[]).await?;
+    let neighbour = global_rate_limit_key("2001:db8:1:3::1".parse()?, &[]).await?;
+    assert_eq!(first, rotated, "rotating inside a /64 escaped the limit");
+    assert_ne!(first, neighbour, "another /64 is another client");
+    Ok(())
+}
+
+/// KRG-SEC-27: a proxy may append its own `X-Forwarded-For` *line* instead of
+/// extending the client's. The lines form one list (RFC 9110 section 5.3), so the
+/// attacker-supplied first line must not win over the proxy's.
+#[tokio::test]
+async fn sec_27_repeated_forwarded_for_lines_cannot_spoof_the_client_ip() -> TestResult {
+    let key = global_rate_limit_key(
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        &[
+            ("X-Forwarded-For", "1.1.1.1"),
+            ("X-Forwarded-For", "198.51.100.42"),
+        ],
+    )
+    .await?;
+    assert_eq!(key, "http_rl:198.51.100.42");
+    Ok(())
+}
+
+/// KRG-SEC-27: `X-Real-IP` is only a fallback for proxies that send no
+/// `X-Forwarded-For`; an unusable chain must not promote a client-supplied value.
+#[tokio::test]
+async fn sec_27_unusable_forwarded_chain_does_not_fall_back_to_x_real_ip() -> TestResult {
+    let key = global_rate_limit_key(
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        &[
+            ("X-Forwarded-For", "garbage, 127.0.0.1"),
+            ("X-Real-IP", "1.1.1.1"),
+        ],
+    )
+    .await?;
+    assert_eq!(key, "http_rl:127.0.0.1");
+    Ok(())
+}
+
 #[test]
 fn sec_empty_trusted_proxy_cidrs_rejected_in_development() -> TestResult {
     let env = HashMap::from([

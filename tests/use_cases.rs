@@ -5585,3 +5585,50 @@ async fn sec_krg_sec_20_successful_login_does_not_reset_ip_rate_limit() -> TestR
     );
     Ok(())
 }
+
+fn login_from(
+    ip: &str,
+    email: &str,
+    password: &str,
+) -> Result<LoginCommand, std::net::AddrParseError> {
+    Ok(LoginCommand {
+        email: email.to_owned(),
+        password: password.to_owned(),
+        ip_address: ip.parse()?,
+        user_agent: None,
+        device_name: None,
+        request_id: RequestId::new(),
+    })
+}
+
+/// KRG-SEC-26: the login budget must hold for a whole IPv6 /64, not per address.
+#[tokio::test]
+async fn sec_26_login_budget_is_shared_by_an_ipv6_64() -> TestResult {
+    let (event_bus, _rx) = EventBus::new(100);
+    let use_case = LoginUseCase::new(
+        Arc::new(MockUserRepository::default()),
+        Arc::new(MockSessionRepository::default()),
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        Arc::new(MockTokenSigner),
+        Arc::new(MockTokenStore::default()),
+        Arc::new(MockRateLimiter::default()),
+        event_bus,
+        LoginConfig {
+            max_attempts_per_ip: 3,
+            ..Default::default()
+        },
+    );
+    let mut limited = 0;
+    for host in 1..=8 {
+        let cmd = login_from(
+            &format!("2001:db8:1:2::{host}"),
+            "ghost@example.com",
+            "SomePassword123!",
+        )?;
+        if let Err(AppError::RateLimited { .. }) = use_case.execute(cmd).await {
+            limited += 1;
+        }
+    }
+    assert_eq!(limited, 5, "address rotation inside a /64 evaded the limit");
+    Ok(())
+}

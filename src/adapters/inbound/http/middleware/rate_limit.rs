@@ -11,6 +11,7 @@ use http::{HeaderName, HeaderValue};
 use crate::adapters::inbound::http::error::{ApiError, ErrorKind};
 use crate::adapters::inbound::http::extractors::metadata::resolve_client_ip;
 use crate::adapters::inbound::http::state::AppState;
+use crate::ports::cache_keys;
 
 /// Standard rate limit header names.
 pub static RATELIMIT_LIMIT: HeaderName = HeaderName::from_static("ratelimit-limit");
@@ -44,7 +45,7 @@ pub async fn rate_limit_middleware(
     }
 
     let client_ip = extract_client_ip(&request, &state.settings);
-    let key = format!("http_rl:{client_ip}");
+    let key = cache_keys::http_rate_limit(client_ip);
     let limit = state.settings.rate_limit.global_max_requests;
     enforce(&state, request, next, &key, limit).await
 }
@@ -101,7 +102,7 @@ pub async fn endpoint_rate_limit_middleware(
     }
 
     let client_ip = extract_client_ip(&request, &state.settings);
-    let key = format!("ep_rl:{}:{client_ip}", endpoint.bucket());
+    let key = cache_keys::endpoint_rate_limit(endpoint.bucket(), client_ip);
     let limit = endpoint.budget(&state.settings.rate_limit);
     enforce(&state, request, next, &key, limit).await
 }

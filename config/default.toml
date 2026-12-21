@@ -35,7 +35,9 @@ shutdown_grace_secs = 30
 # metrics_addr = "127.0.0.1:9100"
 # Optional trusted reverse-proxy header for client IP extraction (e.g.
 # "CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"). Leave unset when exposed
-# directly to the internet so client-supplied headers are ignored.
+# directly to the internet so client-supplied headers are ignored. The proxy must
+# overwrite single-value headers: a request carrying one twice is attributed to the
+# proxy itself. X-Forwarded-For may be extended or repeated.
 # trusted_proxy_header = "CF-Connecting-IP"
 # Optional CIDR allow-list of reverse proxies permitted to supply the trusted
 # proxy header (e.g. ["10.0.0.0/8", "172.16.0.0/12", "127.0.0.1/32"]).
