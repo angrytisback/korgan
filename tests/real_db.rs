@@ -1785,3 +1785,58 @@ async fn sec_krg_sec_21_passkey_update_credential_state_no_uow_deadlock() -> Tes
 
     db.drop_db().await
 }
+
+/// KRG-SEC-28: `SessionRepository::update` writes back an entity that was read earlier.
+/// A logout or rotation that commits in between must never be undone by it.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn sec_28_stale_session_update_never_revives_a_revoked_session() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let sessions = PostgresSessionRepository::new(db.pool.clone());
+
+    let mut user = new_user(28)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+    let session = Session::new(
+        user.id,
+        "sec-28-hash".to_owned(),
+        std::net::IpAddr::from([127, 0, 0, 1]),
+        None,
+        None,
+        chrono::Duration::hours(1),
+    );
+    sessions.create(&session).await?;
+
+    // Request A (enable MFA) reads the session...
+    let mut stale = sessions
+        .find_by_id(&session.id)
+        .await?
+        .ok_or("session missing")?;
+    // ...request B rotates the token and logs the session out...
+    sqlx::query("UPDATE sessions SET is_replaced = true WHERE id = $1")
+        .bind(session.id.to_uuid())
+        .execute(&db.pool)
+        .await?;
+    sessions
+        .revoke_by_id_and_user_id(&session.id, &user.id, "user_logout")
+        .await?;
+    // ...and A writes its copy back.
+    stale.amr.push(std::borrow::Cow::Borrowed("mfa"));
+    sessions.update(&stale).await?;
+
+    let stored = sessions
+        .find_by_id(&session.id)
+        .await?
+        .ok_or("session missing")?;
+    assert!(stored.revoked_at.is_some(), "the logout was undone");
+    assert_eq!(stored.revoke_reason.as_deref(), Some("user_logout"));
+    assert!(
+        stored.is_replaced,
+        "the rotated refresh token is live again"
+    );
+    assert!(stored.amr.iter().any(|m| m == "mfa"), "the update is kept");
+
+    db.drop_db().await
+}

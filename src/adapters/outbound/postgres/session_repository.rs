@@ -281,13 +281,18 @@ impl SessionRepository for PostgresSessionRepository {
         let session_id = session.id.to_uuid();
         let amr: Vec<String> = session.amr.iter().map(|m| m.as_ref().to_owned()).collect();
 
+        // The entity may have been read before a concurrent logout or rotation committed.
+        // Rotation and revocation are one-way, so a stale copy can never undo them.
         sqlx::query(
             r#"
             UPDATE sessions SET
-                is_replaced = $2,
-                last_active_at = $3,
-                revoked_at = $4,
-                revoke_reason = $5,
+                is_replaced = is_replaced OR $2,
+                last_active_at = GREATEST(last_active_at, $3),
+                revoked_at = COALESCE(revoked_at, $4),
+                revoke_reason = CASE
+                    WHEN revoked_at IS NULL THEN $5
+                    ELSE revoke_reason
+                END,
                 amr = $6
             WHERE id = $1
             "#,
