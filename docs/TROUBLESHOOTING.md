@@ -12,7 +12,7 @@ Exhaustive diagnostic and failure-resolution guide for **Korgan (`korgan`)**. Th
 4. [Silent Cookie Dropping (`SameSite=Strict`): Cross-Site / Reverse Proxy Session Loss](#4-silent-cookie-dropping-samesitestrict-in-reverse-proxy)
 5. [401 Unauthorized (`AUTH_TOKEN_INVALID`): Clock Skew in Distributed JWT Validation](#5-401-unauthorized-clock-skew-in-jwt-validation)
 6. [503 Service Unavailable (`SERVICE_UNAVAILABLE`): Rate Limiter Fail-Closed Mode](#6-503-service-unavailable-rate-limiter-fail-closed-on-redis-outage)
-7. [409 Conflict (`RESOURCE_CONFLICT`): Email or Username Collision](#7-409-conflict-email-or-username-collision)
+7. [409 Conflict (`RESOURCE_CONFLICT`): Username Collision](#7-409-conflict-username-collision)
 8. [401 Unauthorized (`AUTH_TOKEN_REUSE_DETECTED`): Token Family Compromise Incident](#8-401-unauthorized-refresh-token-family-compromise)
 
 ---
@@ -263,10 +263,10 @@ All API requests immediately fail with HTTP `503 Service Unavailable`:
 
 ---
 
-## 7. 409 Conflict: Email or Username Collision
+## 7. 409 Conflict: Username Collision
 
 ### Symptom / Error Code
-HTTP `409 Conflict` during user registration:
+HTTP `409 Conflict` during user registration or a username change:
 
 ```json
 {
@@ -280,11 +280,14 @@ HTTP `409 Conflict` during user registration:
 ```
 
 ### Root Cause
-1. **Case-Insensitive Email Normalization**: Korgan silently normalizes all emails to trimmed lowercase (backed by PostgreSQL `CITEXT`). E.g., `User@Example.Com` and `user@example.com` map to the identical unique identity index.
-2. **Strict ASCII Usernames (`CITEXT` Uniqueness)**: Usernames are trimmed and restricted to 3–30 ASCII alphanumeric and underscore characters (`[A-Za-z0-9_]`), avoiding Unicode homoglyph spoofing (Unicode NFC normalization applies to passwords).
+1. **Strict ASCII Usernames (`CITEXT` Uniqueness)**: Usernames are trimmed and restricted to 3–30 ASCII alphanumeric and underscore characters (`[A-Za-z0-9_]`), avoiding Unicode homoglyph spoofing (Unicode NFC normalization applies to passwords).
 
 ### Immediate Solution
-Prompt the user to sign in or initiate the password recovery flow via `/api/v1/password/forgot`.
+Ask the user to choose another username.
+
+An e-mail address that already has an account does **not** cause a `409`: the answer is the same `201` as for a new address, so that nobody can test which addresses are registered. The owner receives an e-mail saying that the account already exists. If a user reports that no verification link arrived, suggest signing in or `/api/v1/password/forgot`. The audit log contains a `register` entry with status `blocked` and reason `email_already_registered`.
+
+Refused logins work the same way: locked, unverified and suspended accounts all answer `401 AUTH_INVALID_CREDENTIALS`, and the audit log holds the actual reason. `korgan user unlock --email <EMAIL>` clears a lockout.
 
 ---
 

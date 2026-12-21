@@ -186,6 +186,15 @@ All pool keys are honored at startup (`config/default.toml`, override with `KORG
 - `database.statement_timeout_secs` (default `15`, `0` disables): server-side `statement_timeout` applied to every pooled connection. Raise it if you run legitimately longer queries.
 - `redis.pool_size` and `redis.connect_timeout_secs` (bounds waiting for, creating and recycling a connection). When Redis stalls, requests fail closed with `503` instead of queueing.
 
+### TLS to PostgreSQL and Redis
+With `server.environment = "production"` start-up fails if PostgreSQL or Redis is on another host and TLS is not required. Unix sockets and loopback addresses are exempt.
+- PostgreSQL: `?sslmode=verify-full&sslrootcert=/path/ca.crt`. `require` encrypts without checking the certificate; the driver's default, `prefer`, silently falls back to plain text and is refused.
+- Redis / Valkey: `rediss://`. The certificate is checked against the system's root certificates; for a private CA point `SSL_CERT_FILE` at a bundle that contains it **and** the public roots, because the other TLS clients of the process may read it as well.
+- If the network is already isolated or encrypted (private container network, WireGuard, sidecar), set `database.allow_insecure_transport = true` or `redis.allow_insecure_transport = true`. A warning is logged at every start.
+
+### Connection limit
+`server.max_open_connections` (default `8192`) caps open client connections per listener; further clients wait in the kernel's accept queue until a connection closes. Keep it below the process's file-descriptor limit (`ulimit -n`), leaving room for the database and Redis pools. One client can still use up all slots, so also limit connections per address (`limit_conn`) at the reverse proxy.
+
 ### Background workers (`[workers]`)
 | Key | Default | Meaning |
 | :--- | :--- | :--- |

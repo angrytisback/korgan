@@ -105,7 +105,7 @@ These are the release gates; every command must pass before a change lands. Reco
 | Strict Clippy lint | `SQLX_OFFLINE=true cargo clippy --locked --all-targets --all-features -- -D warnings` | **PASS** |
 | Strict Rustdoc build | `SQLX_OFFLINE=true RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps` | **PASS** |
 | Standalone fuzz workspace check | `SQLX_OFFLINE=true cargo check --locked --manifest-path fuzz/Cargo.toml` | **PASS** |
-| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS** (`503 passed; 0 failed; 36 ignored`) |
+| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS** (`514 passed; 0 failed; 38 ignored`) |
 | Doctests | `SQLX_OFFLINE=true cargo test --locked --doc` | **PASS** (`0` tests) |
 | Live PostgreSQL 17 + Valkey 8 suite | `make test-real` (`scripts/test-real.sh`) | Requires Docker daemon (`PG 17` + `Valkey 8`); runs the `34` `#[ignore]`d tests (`28` in `real_db`, `6` in `real_redis`) in throwaway containers; `challenger_phase2_empirical` also uses `KORGAN_TEST_DATABASE_URL` when set |
 
@@ -138,12 +138,12 @@ Resolution order in [src/config/mod.rs](../src/config/mod.rs) (`#[serde(deny_unk
 
 ### 4.2 Startup Validation Gates ([src/config/validate.rs](../src/config/validate.rs))
 
-- **All environments:** Argon2 `>= 19456` KiB memory, `>= 2` iterations, `>= 1` lane; `access_token_ttl_secs` `1..=3600`; `refresh_token_ttl_secs > access_token_ttl_secs` and `<= 10 yr`; `max_failed_login_attempts <= 32767`; WebAuthn origins must match `rp_id` or `.rp_id`; **setting `server.trusted_proxy_header` OR `rate_limit.trust_proxy_headers = true` requires non-empty `server.trusted_proxy_cidrs` in ALL environments**.
-- **Production (`server.environment == "production"`):** Requires `server.metrics_addr`; requires `https://` on `public_base_url`, `cors_allowed_origins`, `auth.issuer`, `resend.api_url`, `hibp.api_url`, OAuth `redirect_uri`s, and WebAuthn origins; rejects embedded dev Ed25519/AES keys; requires `ws_gateway_secret >= 16` chars; forbids `mail.provider == "console"` and `smtp.tls == "none"`; requires `hibp.enabled && !hibp.fail_open` and `rate_limit.enabled == true`.
+- **All environments:** Argon2 `>= 19456` KiB memory, `>= 2` iterations, `>= 1` lane; `access_token_ttl_secs` `1..=3600`; `refresh_token_ttl_secs > access_token_ttl_secs` and `<= 10 yr`; `session_max_lifetime_secs` (default 90 days) between `refresh_token_ttl_secs` and 10 yr; `server.max_open_connections >= 1` (default 8192); `max_failed_login_attempts <= 32767`; WebAuthn origins must match `rp_id` or `.rp_id`; **setting `server.trusted_proxy_header` OR `rate_limit.trust_proxy_headers = true` requires non-empty `server.trusted_proxy_cidrs` in ALL environments**.
+- **Production (`server.environment == "production"`):** Requires `server.metrics_addr`; requires `https://` on `public_base_url`, `cors_allowed_origins`, `auth.issuer`, `resend.api_url`, `hibp.api_url`, OAuth `redirect_uri`s, and WebAuthn origins; rejects embedded dev Ed25519/AES keys; requires `ws_gateway_secret >= 16` chars; forbids `mail.provider == "console"` and `smtp.tls == "none"`; requires `hibp.enabled && !hibp.fail_open` and `rate_limit.enabled == true`; requires TLS to non-loopback PostgreSQL (`sslmode=require` or stricter) and Redis (`rediss://`) unless `database.` / `redis.allow_insecure_transport = true`.
 
 ### 4.3 CLI Subcommands & External Boundaries
 
-- **CLI ([src/adapters/inbound/cli/args.rs](../src/adapters/inbound/cli/args.rs)):** `serve` (run HTTP/metrics servers & workers), `bootstrap --email <EMAIL> --password <PASSWORD>` (create initial `Superadmin` if no admin exists), `audit verify` (full SHA-256 chain & monotonic timestamp verification), `user unlock --email <EMAIL>` (clear failed login lockout).
+- **CLI ([src/adapters/inbound/cli/args.rs](../src/adapters/inbound/cli/args.rs)):** `serve` (run HTTP/metrics servers & workers), `bootstrap --email <EMAIL>` (password from standard input; create initial `Superadmin` if no admin exists), `audit verify` (full SHA-256 chain & monotonic timestamp verification), `user unlock --email <EMAIL>` (clear failed login lockout).
 - **Network & Protocol Boundaries:**
   - HTTP server (`server.host` + `server.port`, default `0.0.0.0:8080`), dedicated optional metrics listener (`server.metrics_addr`), OpenAPI `/docs` + `/openapi.json` (`server.should_expose_docs()` — `true` in dev, `false` in prod).
   - PostgreSQL 17 (`run_migrations = true` applies embedded `./migrations` under advisory lock); Redis/Valkey `>= 6.2` (`GETDEL` + server-time Lua rate limiter).

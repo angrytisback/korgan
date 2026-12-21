@@ -243,8 +243,8 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 | GET /openapi.json | Anonymous (dev/staging) | HTTP Any | 200 OK | Raw machine-readable OpenAPI 3.1 schema (disabled by default in production; set `server.expose_docs = true` to enable). |
 | GET /api-docs/openapi.json | Anonymous (dev/staging) | HTTP Any | 200 OK | Alias for OpenAPI specification (disabled by default in production). |
 | GET /docs | Anonymous (dev/staging) | HTTP Any | 200 OK | Embedded interactive Scalar documentation UI (disabled by default in production). |
-| POST /api/v1/auth/register | Anonymous | JSON Body | 201 Created | Registers user account and dispatches email verification token. |
-| POST /api/v1/auth/login | Anonymous | JSON Body (Dual-Mode) | 200 OK | Credential verification. Returns tokens or ephemeral mfa_ticket. |
+| POST /api/v1/auth/register | Anonymous | JSON Body | 201 Created | Registers user account and dispatches email verification token. Same answer if the address already has an account (its owner is notified); 409 only for a taken username. |
+| POST /api/v1/auth/login | Anonymous | JSON Body (Dual-Mode) | 200 OK | Credential verification. Returns tokens or ephemeral mfa_ticket. Every refusal is the same 401. |
 | POST /api/v1/auth/mfa/verify | MFA Ticket Required | JSON Body (Dual-Mode) | 200 OK | Exchanges mfa_ticket and TOTP/backup code for access and refresh tokens. |
 | POST /api/v1/auth/refresh | Anonymous | Dual-Mode (Cookie/Body) | 200 OK | Consumes refresh token, verifies family integrity, and rotates token pair. |
 | POST /api/v1/auth/verify-email | Anonymous | JSON Body | 200 OK | Consumes verification token and transitions user status to active. |
@@ -285,9 +285,9 @@ All endpoints are mounted under /api/v1 (except root health, discovery, and docu
 The Korgan binary includes built-in administrative commands for disaster recovery, bootstrapping, and tamper audit verification:
 
 ### 1. Superadmin Bootstrap
-Initializes the first superadmin account in a fresh deployment. This command fails closed if an administrator account already exists.
+Initializes the first superadmin account in a fresh deployment. This command fails closed if an administrator account already exists. The password is read from standard input, because command lines are visible to other users of the host.
 ```bash
-cargo run --release -- bootstrap --email superadmin@korgan.local --password "SuperAdminSecret123!"
+cargo run --release -- bootstrap --email superadmin@korgan.local < /run/secrets/superadmin_password
 ```
 
 ### 2. Cryptographic Audit Chain Verification
@@ -326,7 +326,7 @@ All CI/CD checks pass locally with zero warnings and zero errors under strict de
 | Code Formatting | cargo fmt --all -- --check | Asserts compliance with standard Rust formatting | Clean (0 diff) |
 | Static Analysis & Lints | SQLX_OFFLINE=true cargo clippy --all-targets --all-features -- -D warnings | Denies all warnings, clippy panics, and unwrap/expect calls | Clean (0 warnings, 0 errors) |
 | Dependency Vulnerability Audit | cargo audit --deny warnings (also with --file fuzz/Cargo.lock) | Scans both lockfiles against the RustSec Advisory Database | Clean (0 vulnerabilities across 499 + 509 crates) |
-| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 503 passed, 0 failed (plus 30 real-PostgreSQL and 6 real-Redis tests run by `make test-real`) |
+| Comprehensive Test Suite | SQLX_OFFLINE=true cargo test | Executes all unit, integration, concurrency, and E2E test suites | 514 passed, 0 failed (plus 32 real-PostgreSQL and 6 real-Redis tests run by `make test-real`) |
 
 --------------------------------------------------------------------------------
 

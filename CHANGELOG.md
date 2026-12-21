@@ -51,6 +51,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make test-real` failed with "Permission denied": `scripts/test-real.sh` is now executable.
 
 ### Security
+- **Breaking change:** `POST /auth/login` answers every refused login with the same `401
+  AUTH_INVALID_CREDENTIALS`. Locked, unverified, suspended and pending-deletion accounts used to get
+  `403`; the audit log keeps the actual reason.
+- **Breaking change:** `POST /auth/register` answers `201` with the same body whether or not the e-mail
+  address already has an account, and no longer returns `user_id`. The owner of an existing account is
+  told by e-mail (new `account_exists_email` template, at most `rate_limit.register_max_requests` per
+  mailbox and `auth.email_verification_ttl_secs`). `409` now only means that the username is taken; a
+  username used in such a registration stays reserved for 30 days.
+- **Breaking change:** in production, PostgreSQL and Redis must be reached over TLS unless they are on
+  the same host: `sslmode=require` or stricter (`verify-full` recommended) and `rediss://`. For a network
+  that is already isolated or encrypted, set `database.allow_insecure_transport` or
+  `redis.allow_insecure_transport`; a warning is logged at every start.
+- **Breaking change:** `korgan bootstrap` reads the password from standard input; `--password` is gone
+  because command lines are visible to other users of the host.
+- **Behaviour change:** a session can be refreshed for at most `auth.session_max_lifetime_secs` (default
+  90 days) after the login. Older sessions have to sign in again after the upgrade.
+- **Behaviour change:** wrong passwords when changing the password or disabling MFA count towards the
+  account lockout, and both answer `403` while the account is locked.
+- Once a lockout has expired, counting failed attempts starts again at 1. Previously a single wrong
+  password locked the account again.
+- `server.max_open_connections` (default 8192) caps open client connections per listener.
+- `rediss://` URLs work. They passed validation, but the client had been built without TLS support.
+- Concurrent `korgan bootstrap` runs can no longer create two administrators.
+- Failures of the process memory hardening are logged; they were reported before logging was set up.
 - **Behaviour change:** rate limits count IPv6 clients per /64 network instead of per address, so
   rotating through an allocation no longer yields a fresh budget for every request. IPv4 is unchanged.
 - Repeated `X-Forwarded-For` header lines are evaluated as one list; previously only the first line,
