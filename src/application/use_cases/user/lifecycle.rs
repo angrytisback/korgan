@@ -251,9 +251,6 @@ where
         if received < usize::try_from(page_size).unwrap_or(usize::MAX) {
             return Ok((out, false));
         }
-        if out.len() >= max_records {
-            return Ok((out, true));
-        }
         offset = offset.saturating_add(u64::try_from(received).unwrap_or(u64::MAX));
     }
 }
@@ -446,6 +443,25 @@ mod tests {
         .await?;
         assert!(truncated, "hitting the cap must be reported");
         assert_eq!(got.len(), 2_000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn collect_pages_does_not_flag_an_export_that_exactly_fits_the_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let all: Vec<u32> = (0..2_000).collect();
+        let (got, truncated) = collect_pages(1_000, 2_000, |limit, offset| {
+            let page: Vec<u32> = all
+                .iter()
+                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                .take(usize::try_from(limit).unwrap_or(usize::MAX))
+                .copied()
+                .collect();
+            async move { Ok(page) }
+        })
+        .await?;
+        assert_eq!(got, all);
+        assert!(!truncated, "nothing was left out");
         Ok(())
     }
 }

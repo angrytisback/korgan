@@ -498,7 +498,8 @@ impl AuditOutbox for PostgresAuditLogRepository {
             .map_err(|e| map_sqlx_error(e, "commit audit outbox drain"))?;
 
         metrics::gauge!("korgan_audit_chain_length").increment(done.len() as f64);
-        Ok(u32::try_from(done.len()).unwrap_or(u32::MAX))
+        let taken = done.len().saturating_add(poisoned.len());
+        Ok(u32::try_from(taken).unwrap_or(u32::MAX))
     }
 
     async fn pending(&self) -> Result<u64, PortError> {

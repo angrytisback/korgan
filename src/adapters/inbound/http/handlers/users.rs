@@ -9,7 +9,7 @@
 use axum::Json;
 use axum::extract::State;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
@@ -63,12 +63,21 @@ impl From<UserProfileResult> for UserProfileResponse {
     }
 }
 
+/// Marks a field that was sent, so that an explicit `null` differs from a missing field.
+fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 /// Profile update request payload.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct UpdateProfileRequest {
-    /// New alphanumeric username candidate, or null to remove username.
-    #[schema(example = "newusername")]
-    pub username: Option<String>,
+    /// New username, or `null` to remove it. A request without this field changes nothing.
+    #[schema(example = "newusername", value_type = Option<String>)]
+    #[serde(default, deserialize_with = "present")]
+    pub username: Option<Option<String>>,
 }
 
 /// Retrieves the profile for the authenticated caller.
@@ -131,9 +140,18 @@ pub async fn update(
     metadata: ClientMetadata,
     Json(body): Json<UpdateProfileRequest>,
 ) -> Result<Json<UserProfileResponse>, ApiError> {
+    let Some(username) = body.username else {
+        let query = GetProfileQuery {
+            user_id: auth_user.user_id,
+        };
+        return Ok(Json(
+            state.get_profile_use_case.execute(query).await?.into(),
+        ));
+    };
+
     let cmd = UpdateProfileCommand {
         user_id: auth_user.user_id,
-        username: body.username,
+        username,
         ip_address: Some(metadata.ip),
         user_agent: metadata.user_agent,
         request_id: metadata.request_id,

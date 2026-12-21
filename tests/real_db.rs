@@ -246,11 +246,15 @@ async fn malformed_outbox_rows_are_quarantined_and_do_not_block_the_queue() -> T
         .await?;
     repo.enqueue(&entry(1)).await?;
 
+    // The worker stops at the first result below its batch size, so a batch of nothing but
+    // malformed entries has to count as full. Otherwise the rest would wait for the next poll.
     assert_eq!(
-        repo.drain(10).await?,
+        repo.drain(1).await?,
         1,
-        "the valid entry must still be chained"
+        "the malformed entry left the queue"
     );
+    assert_eq!(repo.pending().await?, 1);
+    assert_eq!(repo.drain(1).await?, 1, "the valid entry must be chained");
     assert_eq!(repo.pending().await?, 0);
     let quarantined: i64 =
         sqlx::query_scalar("SELECT count(*) FROM audit_outbox WHERE quarantined_at IS NOT NULL")

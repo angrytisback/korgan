@@ -487,7 +487,8 @@ pub trait AuditOutbox: Send + Sync + 'static {
     async fn enqueue(&self, entry: &AuditLog) -> Result<(), PortError>;
 
     /// Moves up to `limit` queued entries, oldest first, into the audit chain
-    /// atomically and returns how many were moved.
+    /// atomically and returns how many left the queue, counting malformed entries that were
+    /// set aside instead of chained. A result below `limit` means the queue is empty.
     async fn drain(&self, limit: u32) -> Result<u32, PortError>;
 
     /// Number of entries still waiting to be chained.
