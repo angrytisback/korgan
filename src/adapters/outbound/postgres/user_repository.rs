@@ -737,13 +737,22 @@ impl UserRepository for PostgresUserRepository {
             locked_until: Option<chrono::DateTime<chrono::Utc>>,
         }
 
+        // Right-hand sides see the row as it was, so every CASE tests the previous lockout. One
+        // that has expired is cleared and counting starts again at 1.
         let row = sqlx::query_as::<_, FailedLoginRow>(
             r#"
             UPDATE users
             SET
-                failed_login_attempts = LEAST(failed_login_attempts + 1, 32767)::smallint,
+                failed_login_attempts = CASE
+                    WHEN locked_until <= $4 THEN 1
+                    ELSE LEAST(failed_login_attempts + 1, 32767)
+                END::smallint,
                 locked_until = CASE
-                    WHEN LEAST(failed_login_attempts + 1, 32767) >= $2 THEN $3
+                    WHEN (CASE
+                        WHEN locked_until <= $4 THEN 1
+                        ELSE LEAST(failed_login_attempts + 1, 32767)
+                    END) >= $2 THEN $3
+                    WHEN locked_until <= $4 THEN NULL
                     ELSE locked_until
                 END,
                 updated_at = $4

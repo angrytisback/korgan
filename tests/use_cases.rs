@@ -5975,3 +5975,89 @@ async fn sec_35_the_username_does_not_reveal_a_taken_address_either() -> TestRes
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// KRG-SEC-38: a stolen session is no uncounted password oracle
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sec_38_wrong_passwords_inside_a_session_lock_the_account() -> TestResult {
+    let policy = LockoutPolicy {
+        max_failed_attempts: 3,
+        duration: Duration::from_secs(900),
+    };
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let hash = hasher
+        .hash_password(&RawPassword::new("CorrectPassword123!")?)
+        .await?;
+
+    for disable_mfa in [false, true] {
+        let user_repo = Arc::new(MockUserRepository::default());
+        let (event_bus, _rx) = EventBus::new(100);
+        let mut user = User::new(
+            EmailAddress::parse("session@example.com")?,
+            None,
+            hash.clone(),
+        );
+        user.status = AccountStatus::Active;
+        user.mfa_enabled = disable_mfa;
+        user_repo.create(&user).await?;
+        let change = ChangePasswordUseCase::new(
+            user_repo.clone(),
+            Arc::new(MockSessionRepository::default()),
+            hasher.clone(),
+            Arc::new(MockTokenStore::default()),
+            Arc::new(MockHibpClient::default()),
+            event_bus.clone(),
+            5,
+        )
+        .with_lockout_policy(policy);
+        let disable = DisableTotpUseCase::new(user_repo.clone(), hasher.clone(), event_bus)
+            .with_lockout_policy(policy);
+        let attempt = async |password: &str| {
+            if disable_mfa {
+                disable
+                    .execute(DisableTotpCommand {
+                        user_id: user.id,
+                        current_password: password.to_owned(),
+                        ip_address: None,
+                        user_agent: None,
+                        request_id: RequestId::new(),
+                    })
+                    .await
+            } else {
+                change
+                    .execute(ChangePasswordCommand {
+                        user_id: user.id,
+                        current_session_id: None,
+                        current_password: password.to_owned(),
+                        new_password: "BrandNewPassword456!".to_owned(),
+                        ip_address: None,
+                        user_agent: None,
+                        request_id: RequestId::new(),
+                    })
+                    .await
+            }
+        };
+
+        for _ in 0..3 {
+            let wrong = attempt("WrongPassword123!").await;
+            assert!(
+                matches!(wrong, Err(AppError::InvalidCredentials)),
+                "{wrong:?}"
+            );
+        }
+        let locked = attempt("CorrectPassword123!").await;
+        assert!(
+            matches!(locked, Err(AppError::Forbidden)),
+            "disable_mfa={disable_mfa}: the right password must not work while locked: {locked:?}"
+        );
+        let stored = user_repo
+            .find_by_id(&user.id)
+            .await?
+            .ok_or("user missing")?;
+        assert_eq!(stored.failed_login_attempts, 3);
+        assert!(stored.is_locked(Utc::now()));
+    }
+    Ok(())
+}

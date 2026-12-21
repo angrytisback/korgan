@@ -12,6 +12,7 @@ use crate::application::use_cases::auth::{
     IssueWsTicketUseCase, LoginConfig, LoginUseCase, RefreshSessionUseCase, RegisterUserUseCase,
     VerifyEmailUseCase, VerifyWsTicketUseCase,
 };
+use crate::application::use_cases::lockout::LockoutPolicy;
 use crate::application::use_cases::mfa::{
     DisableTotpUseCase, EnableTotpUseCase, SetupTotpUseCase, VerifyMfaLoginUseCase,
 };
@@ -371,6 +372,10 @@ fn build_password_and_mfa_use_cases(
     event_bus: &EventBus,
 ) -> PasswordAndMfaUseCases {
     let auth = &ports.settings.auth;
+    let lockout = LockoutPolicy {
+        max_failed_attempts: auth.max_failed_login_attempts,
+        duration: Duration::from_secs(auth.lockout_duration_secs),
+    };
     let mut forgot_password = ForgotPasswordUseCase::new(
         ports.user_repo.clone(),
         ports.token_store.clone(),
@@ -403,7 +408,8 @@ fn build_password_and_mfa_use_cases(
         hibp_client,
         event_bus.clone(),
         auth.password_history_depth,
-    );
+    )
+    .with_lockout_policy(lockout);
 
     let setup_totp = SetupTotpUseCase::new(
         ports.user_repo.clone(),
@@ -435,7 +441,8 @@ fn build_password_and_mfa_use_cases(
         event_bus.clone(),
     )
     .with_session_revocation(ports.session_repo.clone(), ports.token_store.clone())
-    .with_totp_fallback(totp_service.clone(), secret_cipher.clone());
+    .with_totp_fallback(totp_service.clone(), secret_cipher.clone())
+    .with_lockout_policy(lockout);
 
     let verify_mfa_login = VerifyMfaLoginUseCase::new(
         ports.user_repo.clone(),

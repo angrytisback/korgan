@@ -2,10 +2,12 @@
 
 use std::sync::Arc;
 
+use chrono::Utc;
 use validator::Validate;
 
 use crate::application::dto::ChangePasswordCommand;
 use crate::application::error::AppError;
+use crate::application::use_cases::lockout::{self, LockoutPolicy};
 use crate::application::use_cases::token_utils::{
     SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort,
 };
@@ -28,6 +30,7 @@ pub struct ChangePasswordUseCase {
     hibp_client: Arc<dyn HibpClient>,
     event_bus: EventBus,
     history_depth: u16,
+    lockout: LockoutPolicy,
 }
 
 impl std::fmt::Debug for ChangePasswordUseCase {
@@ -58,7 +61,15 @@ impl ChangePasswordUseCase {
             hibp_client,
             event_bus,
             history_depth,
+            lockout: LockoutPolicy::default(),
         }
+    }
+
+    /// Replaces the default lockout policy (5 attempts, 15 minutes).
+    #[must_use]
+    pub const fn with_lockout_policy(mut self, policy: LockoutPolicy) -> Self {
+        self.lockout = policy;
+        self
     }
 
     /// Changes the user's password after verifying their current password.
@@ -67,6 +78,7 @@ impl ChangePasswordUseCase {
     ///
     /// Returns [`AppError::InvalidCredentials`] if current password is wrong,
     /// [`AppError::Validation`] if new password was breached or recently used,
+    /// [`AppError::Forbidden`] while the account is locked by too many wrong passwords,
     /// or [`AppError::Unauthenticated`].
     pub async fn execute(&self, cmd: ChangePasswordCommand) -> Result<(), AppError> {
         cmd.validate()?;
@@ -76,6 +88,9 @@ impl ChangePasswordUseCase {
             .find_by_id(&cmd.user_id)
             .await?
             .ok_or(AppError::Unauthenticated)?;
+
+        let now = Utc::now();
+        lockout::ensure_not_locked(&user, now)?;
 
         let raw_current = RawPassword::new(&cmd.current_password)?;
         let is_valid = if let Some(hash) = &user.password_hash {
@@ -91,19 +106,32 @@ impl ChangePasswordUseCase {
         };
 
         if !is_valid {
-            self.event_bus
-                .record_audit(AuditLog::new(
-                    Some(user.id),
-                    cmd.ip_address,
-                    cmd.user_agent.clone(),
-                    cmd.request_id,
-                    audit_events::PASSWORD_CHANGED,
-                    AuditEventStatus::Failure,
-                    serde_json::json!({ "reason": "invalid_current_password" }),
-                ))
-                .await;
+            let audit = AuditLog::new(
+                Some(user.id),
+                cmd.ip_address,
+                cmd.user_agent.clone(),
+                cmd.request_id,
+                audit_events::PASSWORD_CHANGED,
+                AuditEventStatus::Failure,
+                serde_json::json!({ "reason": "invalid_current_password" }),
+            );
+            if user.password_hash.is_some() {
+                lockout::record_failure(
+                    &self.event_bus,
+                    self.user_repo.as_ref(),
+                    self.lockout,
+                    &user.id,
+                    now,
+                    audit,
+                )
+                .await?;
+            } else {
+                // Without a password there is nothing to guess, so nothing to count.
+                self.event_bus.record_audit(audit).await;
+            }
             return Err(AppError::InvalidCredentials);
         }
+        lockout::ensure_still_not_locked(self.user_repo.as_ref(), &user.id, now).await?;
 
         let raw_new = RawPassword::new(&cmd.new_password)?;
 

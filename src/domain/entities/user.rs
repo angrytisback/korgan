@@ -202,6 +202,11 @@ impl User {
         lockout_duration: Duration,
         now: DateTime<Utc>,
     ) {
+        // An expired lockout has been served: counting starts again.
+        if self.locked_until.is_some_and(|until| until <= now) {
+            self.failed_login_attempts = 0;
+            self.locked_until = None;
+        }
         self.failed_login_attempts = self.failed_login_attempts.saturating_add(1);
         if self.failed_login_attempts >= max_attempts {
             self.locked_until = Some(crate::domain::time::saturating_add(now, lockout_duration));
@@ -396,6 +401,23 @@ mod tests {
         assert_eq!(user.status, AccountStatus::Active);
         assert!(user.can_login(now).is_ok());
 
+        Ok(())
+    }
+
+    /// KRG-SEC-37: one failure after a served lockout must not lock the account again.
+    #[test]
+    fn sec_37_an_expired_lockout_restarts_the_counter() -> TestResult {
+        let start = Utc::now();
+        let mut user = User::new(EmailAddress::parse("expired@example.com")?, None, None);
+        for _ in 0..3 {
+            user.record_failed_login(3, Duration::minutes(15), start);
+        }
+        assert!(user.is_locked(start));
+
+        let after = start + Duration::minutes(16);
+        user.record_failed_login(3, Duration::minutes(15), after);
+        assert_eq!(user.failed_login_attempts, 1);
+        assert!(!user.is_locked(after));
         Ok(())
     }
 

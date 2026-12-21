@@ -182,6 +182,7 @@ pub trait UserRepository: Send + Sync + 'static {
 
     /// Atomically increments the failed login attempt counter for a user in a single atomic SQL query,
     /// setting `locked_until` if the incremented counter reaches or exceeds `max_attempts`.
+    /// A lockout that has expired by `now` is cleared and counting starts again at 1.
     ///
     /// Returns the updated `(failed_login_attempts, locked_until)`.
     async fn record_failed_login_atomic(

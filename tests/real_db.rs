@@ -1871,3 +1871,42 @@ async fn sec_29_nul_in_the_device_name_does_not_break_session_creation() -> Test
 
     db.drop_db().await
 }
+
+/// KRG-SEC-37: an expired lockout has been served. If the counter survived it, a single wrong
+/// password would lock the account again for the full duration, over and over.
+#[tokio::test]
+#[ignore = "needs KORGAN_TEST_DATABASE_URL"]
+async fn sec_37_an_expired_lockout_restarts_the_counter() -> TestResult {
+    let db = TestDb::create().await?;
+    korgan::bootstrap::run_migrations(&db.pool).await?;
+    let users = PostgresUserRepository::new(db.pool.clone());
+    let mut user = new_user(37)?;
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    users.create(&user).await?;
+
+    let start = chrono::Utc::now();
+    let lockout = chrono::Duration::minutes(15);
+    for _ in 0..3 {
+        users
+            .record_failed_login_atomic(&user.id, 3, start + lockout, start)
+            .await?;
+    }
+    // Still locked: the counter goes on.
+    let during = start + chrono::Duration::minutes(5);
+    let (attempts, locked) = users
+        .record_failed_login_atomic(&user.id, 3, during + lockout, during)
+        .await?;
+    assert_eq!(attempts, 4);
+    assert!(locked.is_some_and(|until| until > during));
+
+    // Expired: 1, 2, and the third failure locks again.
+    let after = during + chrono::Duration::minutes(16);
+    for expected in [(1, false), (2, false), (3, true)] {
+        let (attempts, locked) = users
+            .record_failed_login_atomic(&user.id, 3, after + lockout, after)
+            .await?;
+        assert_eq!((attempts, locked.is_some()), expected);
+    }
+
+    db.drop_db().await
+}

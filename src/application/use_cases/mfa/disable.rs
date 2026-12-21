@@ -7,6 +7,7 @@ use validator::Validate;
 
 use crate::application::dto::DisableTotpCommand;
 use crate::application::error::AppError;
+use crate::application::use_cases::lockout::{self, LockoutPolicy};
 use crate::application::use_cases::token_utils::{
     SESSION_BLACKLIST_TTL, blacklist_sessions_best_effort, decrypt_active_totp_secret,
 };
@@ -29,6 +30,7 @@ pub struct DisableTotpUseCase {
     secret_cipher: Option<Arc<dyn SecretCipher>>,
     password_hasher: Arc<dyn PasswordHasher>,
     event_bus: EventBus,
+    lockout: LockoutPolicy,
 }
 
 impl std::fmt::Debug for DisableTotpUseCase {
@@ -53,7 +55,15 @@ impl DisableTotpUseCase {
             secret_cipher: None,
             password_hasher,
             event_bus,
+            lockout: LockoutPolicy::default(),
         }
+    }
+
+    /// Replaces the default lockout policy (5 attempts, 15 minutes).
+    #[must_use]
+    pub const fn with_lockout_policy(mut self, policy: LockoutPolicy) -> Self {
+        self.lockout = policy;
+        self
     }
 
     /// Attaches session revocation dependencies so disabling MFA invalidates other active sessions.
@@ -86,6 +96,7 @@ impl DisableTotpUseCase {
     /// # Errors
     ///
     /// Returns [`AppError::InvalidCredentials`] if verification fails,
+    /// [`AppError::Forbidden`] while the account is locked by too many failures,
     /// or [`AppError::Unauthenticated`] if user not found.
     pub async fn execute(&self, cmd: DisableTotpCommand) -> Result<(), AppError> {
         self.execute_for_session(cmd, None).await
@@ -97,6 +108,7 @@ impl DisableTotpUseCase {
     /// # Errors
     ///
     /// Returns [`AppError::InvalidCredentials`] if verification fails,
+    /// [`AppError::Forbidden`] while the account is locked by too many failures,
     /// or [`AppError::Unauthenticated`] if user not found.
     pub async fn execute_for_session(
         &self,
@@ -110,6 +122,9 @@ impl DisableTotpUseCase {
             .find_by_id(&cmd.user_id)
             .await?
             .ok_or(AppError::Unauthenticated)?;
+
+        let now = Utc::now();
+        lockout::ensure_not_locked(&user, now)?;
 
         let is_valid = if let Some(hash) = &user.password_hash {
             let raw_password = RawPassword::new(&cmd.current_password)?;
@@ -139,7 +154,7 @@ impl DisableTotpUseCase {
                     &mfa.totp_secret_ciphertext,
                     &mfa.totp_secret_nonce,
                 )?;
-                let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
+                let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
                 let code_valid =
                     totp_service.verify_code(decrypted.as_bytes(), trimmed, now_secs)?;
                 if code_valid {
@@ -168,8 +183,13 @@ impl DisableTotpUseCase {
         };
 
         if !is_valid {
-            self.event_bus
-                .record_audit(AuditLog::new(
+            lockout::record_failure(
+                &self.event_bus,
+                self.user_repo.as_ref(),
+                self.lockout,
+                &user.id,
+                now,
+                AuditLog::new(
                     Some(user.id),
                     cmd.ip_address,
                     cmd.user_agent.clone(),
@@ -177,10 +197,12 @@ impl DisableTotpUseCase {
                     audit_events::MFA_DISABLED,
                     AuditEventStatus::Failure,
                     serde_json::json!({ "reason": "invalid_credentials" }),
-                ))
-                .await;
+                ),
+            )
+            .await?;
             return Err(AppError::InvalidCredentials);
         }
+        lockout::ensure_still_not_locked(self.user_repo.as_ref(), &user.id, now).await?;
 
         let user_id = user.id;
         let revoked_ids = self

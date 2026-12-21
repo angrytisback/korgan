@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod auth;
 pub mod cancellation;
+pub mod lockout;
 pub mod mfa;
 pub mod oauth;
 pub mod passkeys;
@@ -10,6 +11,7 @@ pub mod token_utils;
 pub mod user;
 
 pub use cancellation::shielded;
+pub use lockout::LockoutPolicy;
 pub use token_utils::{SESSION_BLACKLIST_TTL, blacklist_sessions};
 
 pub use admin::{
