@@ -353,6 +353,10 @@ pub struct DatabaseSettings {
     /// (`0` disables it).
     #[serde(default = "default_statement_timeout_secs")]
     pub statement_timeout_secs: u64,
+    /// Accepts an unencrypted connection to a non-local server in production. Only for networks
+    /// that are already isolated or encrypted (private container network, `WireGuard`, sidecar).
+    #[serde(default)]
+    pub allow_insecure_transport: bool,
 }
 
 const fn default_statement_timeout_secs() -> u64 {
@@ -371,6 +375,9 @@ pub struct RedisSettings {
     pub connect_timeout_secs: u64,
     /// Prefix applied to every key.
     pub key_prefix: String,
+    /// Same as `database.allow_insecure_transport`, for Redis / Valkey.
+    #[serde(default)]
+    pub allow_insecure_transport: bool,
 }
 
 /// A retired Ed25519 public verifying key retained for zero-downtime JWKS rotation.
@@ -1434,6 +1441,66 @@ mod tests {
     fn valid_production_configuration_is_accepted() -> TestResult {
         let settings = Settings::load_from_env(production_env())?;
         assert!(settings.is_production());
+        Ok(())
+    }
+
+    /// KRG-SEC-40: `prefer`, the `PostgreSQL` driver's default, silently falls back to plain
+    /// text, so production has to ask for TLS explicitly unless the server is local.
+    #[test]
+    fn sec_40_production_requires_tls_to_remote_stores() -> TestResult {
+        let load = |extra: &[(&str, &str)]| {
+            let mut env = production_env();
+            for (key, value) in extra {
+                env.insert((*key).to_owned(), (*value).to_owned());
+            }
+            Settings::load_from_env(env)
+        };
+
+        for url in [
+            "postgres://u:p@db.internal:5432/db",
+            "postgres://u:p@db.internal/db?sslmode=prefer",
+            "postgres://u:p@localhost.evil.example/db",
+            "postgres://u:p@localhost/db?host=db.internal",
+            "postgres://u:p@10.0.0.5/db?sslmode=disable",
+        ] {
+            let problems = problems_of(load(&[("DATABASE_URL", url)]));
+            assert!(
+                problems.iter().any(|p| p.contains("database must be")),
+                "{url}: {problems:?}"
+            );
+            assert!(problems.iter().all(|p| !p.contains("u:p")));
+        }
+        for url in [
+            "postgres://u:p@db.internal/db?sslmode=require",
+            "postgres://u:p@db.internal/db?sslmode=verify-full",
+            "postgres://u:p@127.0.0.1/db",
+            "postgres://u:p@[::1]/db",
+            "postgres://u:p@%2Fvar%2Frun%2Fpostgresql/db",
+        ] {
+            assert!(load(&[("DATABASE_URL", url)]).is_ok(), "{url}");
+        }
+
+        let problems = problems_of(load(&[("REDIS_URL", "redis://:p@cache.internal:6379")]));
+        assert!(problems.iter().any(|p| p.contains("redis must be")));
+        for url in ["rediss://:p@cache.internal:6379", "redis://[::1]:6379"] {
+            assert!(load(&[("REDIS_URL", url)]).is_ok(), "{url}");
+        }
+
+        // The opt-out is explicit and stays visible for the start-up warning.
+        let settings = load(&[
+            ("DATABASE_URL", "postgres://u:p@db.internal/db"),
+            ("KORGAN__DATABASE__ALLOW_INSECURE_TRANSPORT", "true"),
+        ])?;
+        assert_eq!(settings.insecure_transports(), ["database"]);
+
+        // Development is not affected.
+        let mut env = base_env();
+        env.insert("REDIS_URL".to_owned(), "redis://cache:6379".to_owned());
+        assert!(
+            Settings::load_from_env(env)?
+                .insecure_transports()
+                .is_empty()
+        );
         Ok(())
     }
 

@@ -54,6 +54,9 @@ log_filter = "info,korgan=debug,tower_http=info,sqlx=warn"
 
 [database]
 # url = <required, secret>
+# Production requires TLS (sslmode=require or stricter; verify-full recommended) unless
+# the server is local. Set to true only if the network is already isolated or encrypted.
+allow_insecure_transport = false
 max_connections = 20
 min_connections = 2
 acquire_timeout_secs = 5

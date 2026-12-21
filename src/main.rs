@@ -52,6 +52,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
     let settings = Arc::new(Settings::load()?);
     telemetry::init(&settings.telemetry)?;
+    for store in settings.insecure_transports() {
+        tracing::warn!(
+            store,
+            "connecting without required TLS because allow_insecure_transport is set"
+        );
+    }
 
     let (state, mut worker) =
         korgan::bootstrap::build_state(settings.clone()).map_err(|e| e as Box<dyn Error>)?;

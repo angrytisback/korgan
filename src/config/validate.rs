@@ -21,7 +21,58 @@ const MAX_DELETION_GRACE_DAYS: u32 = 3_650;
 /// `smallint`, so a larger threshold could never be reached and would silently clamp.
 const MAX_FAILED_LOGIN_ATTEMPTS: u16 = i16::MAX.unsigned_abs();
 
+/// Whether a server on `host` can only be reached from this machine.
+fn is_local_host(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Whether the PostgreSQL URL leads to a remote server without *requiring* TLS. `prefer`, the
+/// driver's default, silently falls back to plain text. Unparseable URLs are reported elsewhere.
+fn postgres_is_remote_plaintext(url: &str) -> Option<bool> {
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+
+    let options: PgConnectOptions = url.parse().ok()?;
+    let encrypted = matches!(
+        options.get_ssl_mode(),
+        PgSslMode::Require | PgSslMode::VerifyCa | PgSslMode::VerifyFull
+    );
+    let local = options.get_socket().is_some()
+        || options.get_host().starts_with('/')
+        || is_local_host(options.get_host());
+    Some(!encrypted && !local)
+}
+
+/// Whether the Redis URL leads to a remote server without TLS.
+fn redis_is_remote_plaintext(url: &str) -> Option<bool> {
+    let url = url::Url::parse(url).ok()?;
+    Some(url.scheme() != "rediss" && !url.host_str().is_some_and(is_local_host))
+}
+
 impl Settings {
+    /// Names the stores that production reaches without TLS because
+    /// `allow_insecure_transport` was set, so start-up can warn about them.
+    #[must_use]
+    pub fn insecure_transports(&self) -> Vec<&'static str> {
+        [
+            (
+                "database",
+                postgres_is_remote_plaintext(self.database.url.expose_secret()),
+            ),
+            (
+                "redis",
+                redis_is_remote_plaintext(self.redis.url.expose_secret()),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, plaintext)| self.is_production() && *plaintext == Some(true))
+        .map(|(name, _)| name)
+        .collect()
+    }
+
     pub(super) fn validate_server(&self, problems: &mut Vec<String>) {
         let server = &self.server;
         if IpAddr::from_str(&server.host).is_err() {
@@ -120,6 +171,25 @@ impl Settings {
         let db_url = self.database.url.expose_secret();
         if !(db_url.starts_with("postgres://") || db_url.starts_with("postgresql://")) {
             problems.push("database.url must start with postgres:// or postgresql://".to_owned());
+        }
+        for name in self.insecure_transports() {
+            let (allowed, remedy) = if name == "database" {
+                (
+                    self.database.allow_insecure_transport,
+                    "add sslmode=verify-full (or at least sslmode=require) to database.url",
+                )
+            } else {
+                (
+                    self.redis.allow_insecure_transport,
+                    "use a rediss:// URL for redis.url",
+                )
+            };
+            if !allowed {
+                problems.push(format!(
+                    "{name} must be reached over TLS in production: {remedy}, or set \
+                     {name}.allow_insecure_transport = true if the network is already protected"
+                ));
+            }
         }
         if self.database.max_connections == 0 {
             problems.push("database.max_connections must be at least 1".to_owned());

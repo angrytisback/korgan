@@ -432,6 +432,10 @@ pub fn build_pg_pool(settings: &Settings) -> Result<sqlx::PgPool, BootError> {
 /// Builds the Redis pool with a bounded size and bounded waits, so a Redis
 /// stall fails fast (fail-closed) instead of queueing requests indefinitely.
 pub fn build_redis_pool(settings: &Settings) -> Result<deadpool_redis::Pool, BootError> {
+    // Used by the `rediss://` connector, which panics when it has to choose between the two
+    // providers in the dependency tree. An error only means one is installed already.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
     let redis = &settings.redis;
     let wait = Some(Duration::from_secs(redis.connect_timeout_secs));
 
@@ -505,6 +509,28 @@ mod tests {
         assert_eq!(timeouts.wait, Some(Duration::from_secs(2)));
         assert_eq!(timeouts.create, Some(Duration::from_secs(2)));
         assert_eq!(timeouts.recycle, Some(Duration::from_secs(2)));
+        Ok(())
+    }
+
+    /// KRG-SEC-40: `rediss://` was accepted by the configuration although the client had been
+    /// built without TLS, so every command failed. It has to start a TLS handshake.
+    #[tokio::test]
+    async fn sec_40_rediss_urls_start_a_tls_handshake() -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::io::AsyncReadExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("rediss://{}", listener.local_addr()?);
+        let settings = settings(&[("REDIS_URL", &url)])?;
+        let pool = build_redis_pool(&settings).map_err(|e| e.to_string())?;
+        let client = tokio::spawn(async move { pool.get().await.map(|_| ()) });
+
+        let accept = async {
+            let (mut stream, _) = listener.accept().await?;
+            stream.read_u8().await
+        };
+        let first = tokio::time::timeout(Duration::from_secs(5), accept).await??;
+        assert_eq!(first, 0x16, "expected a TLS handshake record");
+        assert!(client.await?.is_err(), "nobody answered the handshake");
         Ok(())
     }
 
