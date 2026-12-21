@@ -201,6 +201,16 @@ impl ResetPasswordUseCase {
                         .update_password(&user.id, &new_hash, self.history_depth)
                         .await?;
 
+                    // The mailbox owner ends the password brute-force episode. The same
+                    // counter also throttles TOTP guesses, so it must survive a reset when a
+                    // second factor is enrolled: otherwise a stolen mailbox buys fresh
+                    // attempts against that factor.
+                    if !user.mfa_enabled {
+                        self.user_repo
+                            .reset_failed_logins(&user.id, chrono::Utc::now())
+                            .await?;
+                    }
+
                     let ids = self
                         .session_repo
                         .revoke_all_user_sessions(&user.id, None, "password_reset")

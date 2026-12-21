@@ -5666,3 +5666,126 @@ async fn sec_29_failed_login_audit_entry_bounds_the_user_agent() -> TestResult {
     assert_eq!(seen, 1);
     Ok(())
 }
+
+/// Resets the password of a locked-out account and returns the stored user.
+async fn reset_locked_account(mfa_enabled: bool) -> Result<User, Box<dyn std::error::Error>> {
+    use korgan::application::dto::ResetPasswordCommand;
+    use korgan::application::use_cases::password::ResetPasswordUseCase;
+    use korgan::application::use_cases::token_utils::hash_token;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let (event_bus, _rx) = EventBus::new(16);
+    let mut user = User::new(EmailAddress::parse("locked@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user.mfa_enabled = mfa_enabled;
+    user.failed_login_attempts = 5;
+    user.locked_until = Some(Utc::now() + chrono::Duration::minutes(15));
+    user_repo.create(&user).await?;
+    token_store
+        .set_token(
+            &format!("reset_password:{}", hash_token("reset-token")),
+            &user.id.to_string(),
+            Duration::from_secs(3600),
+        )
+        .await?;
+
+    ResetPasswordUseCase::new(
+        user_repo.clone(),
+        Arc::new(MockSessionRepository::default()),
+        Arc::new(MockPasswordHasherWrapper::new()?),
+        token_store,
+        Arc::new(MockHibpClient::default()),
+        event_bus,
+        5,
+    )
+    .execute(ResetPasswordCommand {
+        token: "reset-token".to_owned(),
+        new_password: "NewStrongPassword!123".to_owned(),
+        ip_address: None,
+        user_agent: None,
+        request_id: RequestId::new(),
+    })
+    .await?;
+
+    let stored = user_repo.find_by_id(&user.id).await?;
+    stored.ok_or_else(|| "user missing".into())
+}
+
+/// KRG-SEC-33: a completed password reset proves control of the mailbox and ends the
+/// brute-force episode; leaving the lock in place lets an attacker keep the owner out.
+#[tokio::test]
+async fn sec_33_password_reset_clears_the_failed_login_lockout() -> TestResult {
+    let stored = reset_locked_account(false).await?;
+    assert_eq!(stored.failed_login_attempts, 0);
+    assert!(
+        stored.locked_until.is_none(),
+        "the owner is still locked out"
+    );
+    Ok(())
+}
+
+/// KRG-SEC-33: the counter also throttles TOTP guesses, so with a second factor a stolen
+/// mailbox must not be able to buy fresh attempts by resetting the password again and again.
+#[tokio::test]
+async fn sec_33_password_reset_keeps_the_lockout_of_an_mfa_account() -> TestResult {
+    let stored = reset_locked_account(true).await?;
+    assert_eq!(stored.failed_login_attempts, 5);
+    assert!(stored.locked_until.is_some());
+    Ok(())
+}
+
+/// KRG-SEC-34: the per-client limiter does not stop a distributed attacker from flooding
+/// one mailbox. Over budget the last link stays valid and the response stays the same.
+#[tokio::test]
+async fn sec_34_reset_mails_to_one_mailbox_are_limited_across_clients() -> TestResult {
+    use korgan::application::dto::ForgotPasswordCommand;
+    use korgan::application::use_cases::password::ForgotPasswordUseCase;
+    use korgan::application::use_cases::token_utils::hash_token;
+    use korgan::application::workers::AppEvent;
+
+    let user_repo = Arc::new(MockUserRepository::default());
+    let token_store = Arc::new(MockTokenStore::default());
+    let (event_bus, mut rx) = EventBus::new(256);
+    let mut user = User::new(EmailAddress::parse("victim@example.com")?, None, None);
+    user.status = AccountStatus::Active;
+    user_repo.create(&user).await?;
+    let use_case = ForgotPasswordUseCase::new(
+        user_repo,
+        token_store.clone(),
+        event_bus,
+        Duration::from_secs(3600),
+    )
+    .with_mailbox_limit(Arc::new(MockRateLimiter::default()), 3);
+
+    for host in 1..=20_u8 {
+        use_case
+            .execute(ForgotPasswordCommand {
+                // Case variants reach the same mailbox and must share its budget.
+                email: if host % 2 == 0 {
+                    "victim@example.com".to_owned()
+                } else {
+                    "Victim@Example.com".to_owned()
+                },
+                ip_address: Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, host))),
+                user_agent: None,
+                request_id: RequestId::new(),
+            })
+            .await?;
+    }
+
+    let mut links = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let AppEvent::SendPasswordResetEmail { token, .. } = event {
+            links.push(token);
+        }
+    }
+    assert_eq!(links.len(), 3);
+    let last = links.last().ok_or("no link was sent")?;
+    let tokens = token_store.tokens.lock().map_err(|e| e.to_string())?;
+    assert!(
+        tokens.contains_key(&format!("reset_password:{}", hash_token(last))),
+        "over-budget requests must not burn the link the victim received"
+    );
+    Ok(())
+}

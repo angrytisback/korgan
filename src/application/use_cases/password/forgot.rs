@@ -7,12 +7,12 @@ use validator::Validate;
 
 use crate::application::dto::ForgotPasswordCommand;
 use crate::application::error::AppError;
-use crate::application::use_cases::token_utils::generate_opaque_token;
+use crate::application::use_cases::token_utils::{generate_opaque_token, hash_token};
 use crate::application::workers::{AppEvent, EventBus};
 use crate::domain::entities::audit_events;
 use crate::domain::entities::{AuditEventStatus, AuditLog};
 use crate::domain::value_objects::EmailAddress;
-use crate::ports::cache::TokenStore;
+use crate::ports::cache::{RateLimiterPort, TokenStore};
 use crate::ports::cache_keys;
 use crate::ports::repositories::UserRepository;
 
@@ -26,6 +26,7 @@ pub struct ForgotPasswordUseCase {
     token_store: Arc<dyn TokenStore>,
     event_bus: EventBus,
     reset_token_ttl: Duration,
+    mailbox_limit: Option<(Arc<dyn RateLimiterPort>, u32)>,
 }
 
 impl std::fmt::Debug for ForgotPasswordUseCase {
@@ -50,7 +51,35 @@ impl ForgotPasswordUseCase {
             token_store,
             event_bus,
             reset_token_ttl,
+            mailbox_limit: None,
         }
+    }
+
+    /// Sends at most `max_emails` reset links to one mailbox per link lifetime.
+    ///
+    /// The HTTP limiter counts per client, so without this an attacker with many addresses can
+    /// flood a victim's inbox and keep replacing the link the victim is about to use.
+    #[must_use]
+    pub fn with_mailbox_limit(
+        mut self,
+        rate_limiter: Arc<dyn RateLimiterPort>,
+        max_emails: u32,
+    ) -> Self {
+        self.mailbox_limit = Some((rate_limiter, max_emails));
+        self
+    }
+
+    /// Consumes one unit of the mailbox budget. Runs for unknown addresses as well, so
+    /// neither its latency nor its failure reveals whether an account exists.
+    async fn mailbox_budget_left(&self, email: &EmailAddress) -> Result<bool, AppError> {
+        let Some((rate_limiter, max_emails)) = &self.mailbox_limit else {
+            return Ok(true);
+        };
+        let key = cache_keys::password_reset_account_limit(hash_token(email.as_str()));
+        let status = rate_limiter
+            .check_and_increment(&key, *max_emails, self.reset_token_ttl)
+            .await?;
+        Ok(status.allowed)
     }
 
     /// Requests a password reset link.
@@ -60,15 +89,26 @@ impl ForgotPasswordUseCase {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::Validation`] only if e-mail format is syntactically invalid.
+    /// Returns [`AppError::Validation`] if the e-mail format is syntactically invalid, or the
+    /// limiter's error when the mailbox budget cannot be checked (fail closed).
     pub async fn execute(&self, cmd: ForgotPasswordCommand) -> Result<(), AppError> {
         cmd.validate()?;
 
         let maybe_email = EmailAddress::parse(&cmd.email).ok();
 
+        let within_budget = match maybe_email {
+            Some(ref email) => self.mailbox_budget_left(email).await?,
+            None => true,
+        };
+
         let eligible_user = match maybe_email {
             Some(ref email) => match self.user_repo.find_by_email(email).await {
-                Ok(Some(user)) if user.status == crate::domain::entities::AccountStatus::Active => {
+                // Over budget, the request takes the decoy path: no e-mail, and the link
+                // that was sent last stays valid.
+                Ok(Some(user))
+                    if within_budget
+                        && user.status == crate::domain::entities::AccountStatus::Active =>
+                {
                     Some(user)
                 }
                 _ => None,
@@ -149,7 +189,9 @@ impl ForgotPasswordUseCase {
             None => (
                 None,
                 AuditEventStatus::Blocked,
-                serde_json::json!({ "reason": "no_eligible_account" }),
+                serde_json::json!({
+                    "reason": if within_budget { "no_eligible_account" } else { "mailbox_rate_limited" }
+                }),
             ),
         };
         self.event_bus

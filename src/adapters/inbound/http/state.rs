@@ -366,12 +366,19 @@ fn build_password_and_mfa_use_cases(
     event_bus: &EventBus,
 ) -> PasswordAndMfaUseCases {
     let auth = &ports.settings.auth;
-    let forgot_password = ForgotPasswordUseCase::new(
+    let mut forgot_password = ForgotPasswordUseCase::new(
         ports.user_repo.clone(),
         ports.token_store.clone(),
         event_bus.clone(),
         Duration::from_secs(auth.password_reset_ttl_secs),
     );
+    let rate_limit = &ports.settings.rate_limit;
+    if rate_limit.enabled {
+        forgot_password = forgot_password.with_mailbox_limit(
+            ports.rate_limiter.clone(),
+            rate_limit.forgot_password_max_requests,
+        );
+    }
 
     let reset_password = ResetPasswordUseCase::new(
         ports.user_repo.clone(),
