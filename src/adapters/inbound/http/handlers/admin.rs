@@ -1,8 +1,8 @@
 //! Admin backoffice HTTP handlers.
 //!
 //! * `GET /api/v1/admin/users` - list users with pagination
-//! * `POST /api/v1/admin/users/:id/ban` - administratively suspend a user and revoke all sessions
-//! * `POST /api/v1/admin/users/:id/unban` - restore a suspended user to active status
+//! * `POST /api/v1/admin/users/{id}/ban` - administratively suspend a user and revoke all sessions
+//! * `POST /api/v1/admin/users/{id}/unban` - restore a suspended user to active status
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -223,7 +223,7 @@ pub async fn list_users(
     responses(
         (status = 200, description = "User successfully banned", body = BanUserResponse),
         (status = 401, description = "Unauthenticated", body = ProblemDetails),
-        (status = 403, description = "Insufficient permissions (admin required)", body = ProblemDetails),
+        (status = 403, description = "Not an administrator, no recent step-up login, or the target has the same or a higher role", body = ProblemDetails),
         (status = 404, description = "Target user not found", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)
@@ -277,7 +277,7 @@ pub async fn ban_user(
     responses(
         (status = 200, description = "User successfully unbanned", body = UnbanUserResponse),
         (status = 401, description = "Unauthenticated", body = ProblemDetails),
-        (status = 403, description = "Insufficient permissions (admin required)", body = ProblemDetails),
+        (status = 403, description = "Not an administrator, no recent step-up login, or the target has the same or a higher role", body = ProblemDetails),
         (status = 404, description = "Target user not found", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)

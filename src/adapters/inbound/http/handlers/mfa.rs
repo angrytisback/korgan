@@ -98,6 +98,7 @@ impl std::fmt::Debug for DisableTotpRequest {
     responses(
         (status = 200, description = "TOTP setup initiated", body = TotpSetupResponse),
         (status = 401, description = "Unauthenticated", body = ProblemDetails),
+        (status = 403, description = "Step-up authentication required", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)
     )
@@ -136,6 +137,7 @@ pub async fn setup(
     responses(
         (status = 200, description = "MFA enabled; backup codes returned", body = TotpEnabledResponse),
         (status = 401, description = "Invalid verification code or setup expired", body = ProblemDetails),
+        (status = 403, description = "Step-up authentication required", body = ProblemDetails),
         (status = 422, description = "Validation failed", body = ProblemDetails),
         (status = 429, description = "Rate limit exceeded", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)

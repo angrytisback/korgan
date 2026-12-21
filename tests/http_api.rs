@@ -2293,6 +2293,20 @@ async fn sign_in_cannot_be_started_with_a_disabled_oauth_provider() -> TestResul
     Ok(())
 }
 
+/// A body of the wrong shape has no field-level list, so the text must not point to one.
+#[tokio::test]
+async fn a_body_of_the_wrong_shape_is_explained_without_a_field_list() -> TestResult {
+    let ctx = setup_test_app()?;
+    let res = send_request(&ctx.app, post_json("/api/v1/auth/login")?).await?;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let problem: serde_json::Value = json_body(res).await?;
+    assert_eq!(problem["code"], "VALIDATION_FAILED");
+    assert!(problem.get("errors").is_none(), "{problem}");
+    let detail = problem["detail"].as_str().ok_or("no detail")?;
+    assert!(!detail.contains("`errors`"), "{detail}");
+    Ok(())
+}
+
 /// The `OpenAPI` document is what client generators read, so it has to list the answers that
 /// come from the middleware stack too.
 #[tokio::test]

@@ -126,8 +126,6 @@ All 35 concrete use cases are held inside [src/adapters/inbound/http/state.rs](.
 | **Admin** | `admin/unlock_user.rs` | `UnlockUserUseCase` | CLI-only account unlock (`reset_failed_logins` + `"user_unlocked"`) |
 | **Admin** | `admin/verify_audit.rs` | `VerifyAuditChainUseCase` | CLI-only full-table SHA-256 chain & monotonic timestamp verification (`MAX_TIE_GROUP = 10_000`) |
 
-*(Note: [src/application/dto/mfa.rs](../src/application/dto/mfa.rs) defines `RegenerateBackupCodesCommand`, which is not wired to any use case or HTTP route.)*
-
 ---
 
 ## 4. HTTP Layer: Middleware, Extractors, Endpoints & RFC 9457 Errors

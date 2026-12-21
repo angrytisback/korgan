@@ -419,11 +419,17 @@ impl ApiError {
     #[must_use]
     pub fn to_problem(&self, request_id: RequestId) -> ProblemDetails {
         let spec = self.kind.spec();
+        // The default text points to `errors`, which a body of the wrong shape does not have.
+        let default_detail = if self.kind == ErrorKind::ValidationFailed && self.errors.is_empty() {
+            "The request does not have the expected fields or types."
+        } else {
+            spec.detail
+        };
         ProblemDetails {
             type_uri: Cow::Borrowed(spec.type_uri),
             title: Cow::Borrowed(spec.title),
             status: self.status.as_u16(),
-            detail: self.detail.clone().unwrap_or(Cow::Borrowed(spec.detail)),
+            detail: self.detail.clone().unwrap_or(Cow::Borrowed(default_detail)),
             instance: request_id.as_instance_urn(),
             code: Cow::Borrowed(spec.code),
             timestamp: Utc::now(),

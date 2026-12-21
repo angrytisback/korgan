@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `422`, `429`, `500`, `503`) on every route they apply to, labels errors as
   `application/problem+json`, declares the access-token cookie, and no longer requires a body for
   refresh and logout.
+- A request body with missing or mistyped fields is explained as such. The text used to point to an
+  `errors` list that such an answer does not have.
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
 - `make test-real` failed with "Permission denied": `scripts/test-real.sh` is now executable.
