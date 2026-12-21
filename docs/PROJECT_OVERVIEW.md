@@ -52,7 +52,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     Req["Incoming HTTP Request"] --> MW1["1-4: http_metrics -> sensitive headers -> request_id (UUIDv7) -> security_headers"]
-    MW1 --> MW2["5-8: concurrency_limit -> CORS -> origin_check (CSRF) -> rate_limit (http_rl:<ip>)"]
+    MW1 --> MW2["5-8: concurrency_limit -> CORS -> origin_check (CSRF) -> rate_limit (http_rl:<client>)"]
     MW2 --> MW3["9-12: CatchPanic -> problem_details -> Timeout -> BodyLimit"]
     MW3 --> Ext["AuthUser: Bearer or __Host-access_token (no hybrid; check TokenDeliveryMode)"]
     Ext --> JWT["Ed25519 verify_strict (typ at+jwt, exact iss/aud, 60s skew)"]
@@ -105,7 +105,7 @@ These are the release gates; every command must pass before a change lands. Reco
 | Strict Clippy lint | `SQLX_OFFLINE=true cargo clippy --locked --all-targets --all-features -- -D warnings` | **PASS** |
 | Strict Rustdoc build | `SQLX_OFFLINE=true RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps` | **PASS** |
 | Standalone fuzz workspace check | `SQLX_OFFLINE=true cargo check --locked --manifest-path fuzz/Cargo.toml` | **PASS** |
-| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS** (`482 passed; 0 failed; 34 ignored`) |
+| Full in-memory unit & E2E suite | `env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY SQLX_OFFLINE=true cargo test --locked --all-targets` | **PASS** (`503 passed; 0 failed; 36 ignored`) |
 | Doctests | `SQLX_OFFLINE=true cargo test --locked --doc` | **PASS** (`0` tests) |
 | Live PostgreSQL 17 + Valkey 8 suite | `make test-real` (`scripts/test-real.sh`) | Requires Docker daemon (`PG 17` + `Valkey 8`); runs the `34` `#[ignore]`d tests (`28` in `real_db`, `6` in `real_redis`) in throwaway containers; `challenger_phase2_empirical` also uses `KORGAN_TEST_DATABASE_URL` when set |
 

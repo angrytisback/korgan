@@ -51,6 +51,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make test-real` failed with "Permission denied": `scripts/test-real.sh` is now executable.
 
 ### Security
+- **Behaviour change:** rate limits count IPv6 clients per /64 network instead of per address, so
+  rotating through an allocation no longer yields a fresh budget for every request. IPv4 is unchanged.
+- Repeated `X-Forwarded-For` header lines are evaluated as one list; previously only the first line,
+  which the client controls behind proxies that append a line, was read. `X-Real-IP` is consulted only
+  when no `X-Forwarded-For` is present.
+- **Behaviour change:** a trusted single-value header (`CF-Connecting-IP`, `X-Real-IP`, ...) that
+  arrives more than once is ignored and the socket peer is used.
+- Connections that send nothing, or only a part of the HTTP/2 preface, are closed after the header
+  timeout (10 s); they were kept open without a limit.
+- `SessionRepository::update` can no longer undo a logout or token rotation that commits while MFA is
+  being enabled on the same session.
+- `User-Agent` (512 bytes) and device names (128 bytes) are shortened and stripped of control
+  characters before they reach sessions or the append-only audit log. Passkey names and ban reasons
+  containing control characters are rejected with `422` instead of failing with `500`.
+- The access-token cookie is found in every `Cookie` header line, so requests mixing a Bearer token
+  with a split cookie header are rejected like other hybrid requests.
+- **Behaviour change:** a completed password reset lifts the failed-login lockout, unless MFA is
+  enabled (the counter also throttles TOTP guesses). An attacker could keep an owner locked out.
+- **Behaviour change:** at most `rate_limit.forgot_password_max_requests` reset e-mails are sent to one
+  mailbox per `auth.password_reset_ttl_secs`, whichever clients ask. Further requests get the usual
+  response and leave the last link valid.
+- `Debug` output of the OAuth URL, OAuth callback, refresh-token and WebSocket-ticket payloads is
+  redacted.
 - `serde_json` 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, which failed the scheduled
   dependency audit. `http` 1.6.0 and `lettre` 0.11.25 are updated alongside.
 - `metrics` 0.25 and `metrics-exporter-prometheus` 0.19 are upgraded together (the exporter
