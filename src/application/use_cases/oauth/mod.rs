@@ -4,4 +4,4 @@ pub mod callback;
 pub mod generate_url;
 
 pub use callback::OAuthCallbackUseCase;
-pub use generate_url::GenerateOAuthUrlUseCase;
+pub use generate_url::{GenerateOAuthUrlUseCase, OAUTH_STATE_TTL};

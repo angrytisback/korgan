@@ -16,10 +16,13 @@ use crate::application::use_cases::lockout::LockoutPolicy;
 use crate::application::use_cases::mfa::{
     DisableTotpUseCase, EnableTotpUseCase, SetupTotpUseCase, VerifyMfaLoginUseCase,
 };
-use crate::application::use_cases::oauth::{GenerateOAuthUrlUseCase, OAuthCallbackUseCase};
+use crate::application::use_cases::oauth::{
+    GenerateOAuthUrlUseCase, OAUTH_STATE_TTL, OAuthCallbackUseCase,
+};
 use crate::application::use_cases::passkeys::{
-    DeletePasskeyUseCase, FinishPasskeyLoginUseCase, FinishPasskeyRegistrationUseCase,
-    ListPasskeysUseCase, StartPasskeyLoginUseCase, StartPasskeyRegistrationUseCase,
+    DEFAULT_CHALLENGE_TTL, DeletePasskeyUseCase, FinishPasskeyLoginUseCase,
+    FinishPasskeyRegistrationUseCase, ListPasskeysUseCase, StartPasskeyLoginUseCase,
+    StartPasskeyRegistrationUseCase,
 };
 use crate::application::use_cases::password::{
     ChangePasswordUseCase, ForgotPasswordUseCase, ResetPasswordUseCase,
@@ -293,7 +296,7 @@ fn build_oauth_and_passkey_use_cases(
         google_oauth.clone(),
         github_oauth.clone(),
         ports.token_store.clone(),
-        Duration::from_secs(600),
+        OAUTH_STATE_TTL,
     );
     let mut oauth_callback = OAuthCallbackUseCase::new(
         ports.user_repo.clone(),
@@ -320,7 +323,7 @@ fn build_oauth_and_passkey_use_cases(
         ports.passkey_repo.clone(),
         webauthn_service.clone(),
         ports.token_store.clone(),
-        Duration::from_secs(120),
+        DEFAULT_CHALLENGE_TTL,
     );
 
     let finish_passkey_registration = FinishPasskeyRegistrationUseCase::new(
@@ -333,7 +336,7 @@ fn build_oauth_and_passkey_use_cases(
     let start_passkey_login = StartPasskeyLoginUseCase::new(
         webauthn_service.clone(),
         ports.token_store.clone(),
-        Duration::from_secs(120),
+        DEFAULT_CHALLENGE_TTL,
     );
 
     let finish_passkey_login = FinishPasskeyLoginUseCase::new(

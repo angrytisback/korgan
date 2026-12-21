@@ -17,6 +17,7 @@ use crate::adapters::inbound::http::error::{ApiError, ProblemDetails};
 use crate::adapters::inbound::http::extractors::ClientMetadata;
 use crate::adapters::inbound::http::state::AppState;
 use crate::application::dto::OAuthCallbackCommand;
+use crate::application::use_cases::oauth::OAUTH_STATE_TTL;
 use crate::domain::entities::OAuthProvider;
 
 /// Authorization URL response payload.
@@ -75,6 +76,7 @@ impl std::fmt::Debug for OAuthCallbackQuery {
     ),
     responses(
         (status = 200, description = "Authorization URL and state generated", body = OAuthUrlResponse),
+        (status = 403, description = "The provider is not enabled", body = ProblemDetails),
         (status = 422, description = "Unsupported provider", body = ProblemDetails),
         (status = 500, description = "Unexpected server error", body = ProblemDetails)
     )
@@ -99,7 +101,7 @@ pub async fn generate_url(
         .http_only(true)
         .secure(true)
         .same_site(same_site)
-        .max_age(CookieDuration::seconds(300))
+        .max_age(CookieDuration::seconds_f64(OAUTH_STATE_TTL.as_secs_f64()))
         .build();
 
     let updated_jar = jar.add(host_state_cookie);

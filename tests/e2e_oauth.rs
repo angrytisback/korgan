@@ -1035,6 +1035,13 @@ async fn test_oauth_authorization_url_generation() -> TestResult {
 
     let res = send_request(&ctx.app, req).await?;
     assert_eq!(res.status(), StatusCode::OK);
+    // The cookie has to outlive the server-side state, or a slow sign-in fails.
+    let cookie = res
+        .headers()
+        .get("set-cookie")
+        .ok_or("state cookie missing")?
+        .to_str()?;
+    assert!(cookie.contains("Max-Age=600"), "{cookie}");
 
     let body: OAuthUrlResponse = json_body(res).await?;
     assert!(

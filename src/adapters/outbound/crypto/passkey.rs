@@ -7,7 +7,9 @@ use webauthn_rs::prelude::{
     Passkey as WebauthnPasskey, PasskeyRegistration, PublicKeyCredential,
     RegisterPublicKeyCredential, RequestChallengeResponse, Webauthn, WebauthnBuilder,
 };
+use webauthn_rs_proto::ResidentKeyRequirement;
 
+use crate::application::use_cases::passkeys::DEFAULT_CHALLENGE_TTL;
 use crate::domain::entities::Passkey;
 use crate::domain::value_objects::UserId;
 use crate::ports::errors::PortError;
@@ -77,13 +79,16 @@ impl WebauthnRsAdapter {
             builder = builder.append_allowed_origin(&extra_url);
         }
 
-        let webauthn = builder.build().map_err(|e| {
-            PortError::external_service(
-                "webauthn",
-                format!("failed to build Webauthn instance: {e}"),
-                None,
-            )
-        })?;
+        let webauthn = builder
+            .timeout(DEFAULT_CHALLENGE_TTL)
+            .build()
+            .map_err(|e| {
+                PortError::external_service(
+                    "webauthn",
+                    format!("failed to build Webauthn instance: {e}"),
+                    None,
+                )
+            })?;
 
         Ok(Self {
             webauthn: Arc::new(webauthn),
@@ -109,7 +114,8 @@ impl WebAuthnService for WebauthnRsAdapter {
         };
 
         let user_uuid = user_id.as_uuid();
-        self.webauthn
+        let (mut options, state) = self
+            .webauthn
             .start_passkey_registration(user_uuid, username, username, exclude_credentials)
             .map_err(|e| {
                 PortError::external_service(
@@ -117,7 +123,20 @@ impl WebAuthnService for WebauthnRsAdapter {
                     format!("failed to start passkey registration: {e}"),
                     None,
                 )
-            })
+            })?;
+
+        // Sign-in is usernameless and offers no credential list, so only a discoverable
+        // credential can ever be used again. The library asks for the opposite by default,
+        // which would let a security key enrol a passkey that locks its owner out of every
+        // step-up protected operation.
+        let selection = options
+            .public_key
+            .authenticator_selection
+            .get_or_insert_default();
+        selection.resident_key = Some(ResidentKeyRequirement::Required);
+        selection.require_resident_key = true;
+
+        Ok((options, state))
     }
 
     fn finish_registration(
@@ -275,6 +294,17 @@ mod tests {
         let (chal, reg_state) = adapter.start_registration(&user_id, "testuser", &[])?;
 
         assert!(!chal.public_key.challenge.is_empty());
+
+        // Sign-in offers no credential list, so the passkey has to be discoverable.
+        let options = serde_json::to_value(&chal)?;
+        let selection = &options["publicKey"]["authenticatorSelection"];
+        assert_eq!(selection["residentKey"], "required");
+        assert_eq!(selection["requireResidentKey"], true);
+        // The browser gives up exactly when the server forgets the challenge.
+        assert_eq!(
+            options["publicKey"]["timeout"].as_u64().map(u128::from),
+            Some(DEFAULT_CHALLENGE_TTL.as_millis())
+        );
 
         // Verify serializability for Redis challenge caching
         let serialized = serde_json::to_string(&reg_state)?;

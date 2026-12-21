@@ -26,6 +26,10 @@ impl OAuthProviderPort for NoopOAuthProvider {
         self.provider
     }
 
+    fn is_enabled(&self) -> bool {
+        false
+    }
+
     fn build_authorization_url(&self, _state: &str, _code_challenge: &str) -> String {
         format!("https://disabled.example.com/oauth/{}", self.provider)
     }

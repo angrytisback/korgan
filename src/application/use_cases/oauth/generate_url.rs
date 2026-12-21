@@ -10,6 +10,9 @@ use crate::domain::entities::OAuthProvider;
 use crate::ports::cache::TokenStore;
 use crate::ports::services::OAuthProviderPort;
 
+/// How long a started sign-in stays valid. The state cookie lives equally long.
+pub const OAUTH_STATE_TTL: Duration = Duration::from_mins(10);
+
 /// Generates an authorization URL with a temporary anti-CSRF state token.
 #[derive(Clone)]
 pub struct GenerateOAuthUrlUseCase {
@@ -57,27 +60,23 @@ impl GenerateOAuthUrlUseCase {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError`] if state caching fails or the provider is not configured.
+    /// Returns [`AppError::Forbidden`] if the provider is not enabled, or another
+    /// [`AppError`] if state caching fails.
     pub async fn execute(&self, provider: OAuthProvider) -> Result<OAuthUrlResult, AppError> {
+        let adapter = match provider {
+            OAuthProvider::Google => Some(&self.google_provider),
+            OAuthProvider::GitHub => Some(&self.github_provider),
+            OAuthProvider::Apple => self.apple_provider.as_ref(),
+        }
+        .filter(|adapter| adapter.is_enabled())
+        .ok_or(AppError::Forbidden)?;
+
         let (raw_state, _) = generate_opaque_token();
         // RFC 7636: 256-bit random verifier, kept server-side next to the state.
         let (code_verifier, _) = generate_opaque_token();
         let code_challenge = pkce_s256_challenge(&code_verifier);
 
-        let url = match provider {
-            OAuthProvider::Google => self
-                .google_provider
-                .build_authorization_url(&raw_state, &code_challenge),
-            OAuthProvider::GitHub => self
-                .github_provider
-                .build_authorization_url(&raw_state, &code_challenge),
-            OAuthProvider::Apple => {
-                let Some(ref apple) = self.apple_provider else {
-                    return Err(AppError::Forbidden);
-                };
-                apple.build_authorization_url(&raw_state, &code_challenge)
-            }
-        };
+        let url = adapter.build_authorization_url(&raw_state, &code_challenge);
 
         let state_key = format!("oauth:state:{}:{}", provider.as_str(), raw_state);
         self.token_store

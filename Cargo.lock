@@ -2243,6 +2243,7 @@ dependencies = [
  "uuid",
  "validator",
  "webauthn-rs",
+ "webauthn-rs-proto",
  "zeroize",
 ]
 

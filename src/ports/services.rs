@@ -326,6 +326,11 @@ pub trait OAuthProviderPort: Send + Sync + 'static {
     /// Returns the provider type handled by this adapter.
     fn provider(&self) -> OAuthProvider;
 
+    /// Whether the provider is configured. No sign-in may be started with a disabled one.
+    fn is_enabled(&self) -> bool {
+        true
+    }
+
     /// Builds the authorization redirect URL with anti-CSRF `state` and the
     /// RFC 7636 `S256` PKCE `code_challenge`.
     fn build_authorization_url(&self, state: &str, code_challenge: &str) -> String;

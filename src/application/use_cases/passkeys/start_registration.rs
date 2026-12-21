@@ -13,8 +13,10 @@ use crate::ports::cache_keys;
 use crate::ports::repositories::{PasskeyRepository, UserRepository};
 use crate::ports::services::WebAuthnService;
 
-/// Default ephemeral challenge time-to-live (2 minutes).
-pub const DEFAULT_CHALLENGE_TTL: Duration = Duration::from_secs(120);
+/// How long a passkey ceremony may take. The browser is told the same limit, so it never lets
+/// a user finish a ceremony whose challenge the server has already dropped. Five minutes is
+/// the lower end of what WebAuthn recommends when user verification is required.
+pub const DEFAULT_CHALLENGE_TTL: Duration = Duration::from_mins(5);
 
 /// Orchestrates initiating WebAuthn passkey credential registration.
 #[derive(Clone)]
