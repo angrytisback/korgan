@@ -206,7 +206,8 @@ impl Ed25519JwtService {
         &self.verifying_keys
     }
 
-    /// Computes an RFC 7638 SHA-256 thumbprint as key identifier (`kid`).
+    /// Derives a key identifier (`kid`): the first 16 bytes of the SHA-256 of the raw public
+    /// key. This is not an RFC 7638 thumbprint.
     fn compute_kid(verifying_key: &VerifyingKey) -> String {
         let mut hasher = Sha256::new();
         hasher.update(verifying_key.to_bytes());
@@ -451,6 +452,88 @@ mod tests {
             verified.amr.as_slice(),
             &[Cow::Borrowed("pwd"), Cow::Borrowed("mfa")]
         );
+        Ok(())
+    }
+
+    /// A valid signature is not enough: header and times are checked too.
+    #[test]
+    fn correctly_signed_tokens_with_wrong_contents_are_refused() -> TestResult {
+        let service = Ed25519JwtService::generate(Some("k1".to_owned()))?;
+        let now = Utc::now().timestamp();
+        let sign = |header: &str, claims: &serde_json::Value| {
+            let input = format!(
+                "{}.{}",
+                BASE64_URL_SAFE_NO_PAD.encode(header),
+                BASE64_URL_SAFE_NO_PAD.encode(claims.to_string())
+            );
+            let signature = service.signing_key.sign(input.as_bytes()).to_bytes();
+            format!("{input}.{}", BASE64_URL_SAFE_NO_PAD.encode(signature))
+        };
+        let claims = |exp: i64, iat: i64, nbf: i64| {
+            serde_json::json!({
+                "sub": UserId::new(), "sid": SessionId::new(), "iss": "https://id.example.com",
+                "aud": "app", "exp": exp, "iat": iat, "nbf": nbf, "jti": "1", "auth_time": iat,
+            })
+        };
+        let good_header = r#"{"alg":"EdDSA","typ":"at+jwt","kid":"k1"}"#;
+        let good = claims(now + 60, now, now);
+        service.verify_access_token(&sign(good_header, &good))?;
+        // Clocks may differ by up to 60 seconds.
+        service.verify_access_token(&sign(good_header, &claims(now + 90, now + 50, now + 50)))?;
+
+        for (header, claims, expected) in [
+            (
+                r#"{"alg":"none","typ":"at+jwt","kid":"k1"}"#,
+                &good,
+                "alg 'none'",
+            ),
+            (
+                r#"{"alg":"HS256","typ":"at+jwt","kid":"k1"}"#,
+                &good,
+                "alg 'HS256'",
+            ),
+            (r#"{"alg":"EdDSA","kid":"k1"}"#, &good, "typ"),
+            (r#"{"alg":"EdDSA","typ":"at+jwt"}"#, &good, "('kid')"),
+            (
+                r#"{"alg":"EdDSA","typ":"at+jwt","kid":" "}"#,
+                &good,
+                "('kid')",
+            ),
+            (
+                r#"{"alg":"EdDSA","typ":"at+jwt","kid":"k2"}"#,
+                &good,
+                "unknown JWT key",
+            ),
+            (
+                r#"{"alg":"EdDSA","typ":"at+jwt","kid":"k1","crit":["exp"]}"#,
+                &good,
+                "critical",
+            ),
+            ("[", &good, "header JSON"),
+            (good_header, &serde_json::json!({}), "claims payload"),
+            (
+                good_header,
+                &claims(now + 60, now + 60, now),
+                "exp must be greater",
+            ),
+            (
+                good_header,
+                &claims(now + 900, now, now + 120),
+                "not yet valid",
+            ),
+            (
+                good_header,
+                &claims(now + 900, now + 120, now),
+                "issued in the future",
+            ),
+        ] {
+            let error = service
+                .verify_access_token(&sign(header, claims))
+                .err()
+                .ok_or(format!("accepted: {header} {claims}"))?
+                .to_string();
+            assert!(error.contains(expected), "expected `{expected}`: {error}");
+        }
         Ok(())
     }
 

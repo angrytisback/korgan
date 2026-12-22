@@ -6196,3 +6196,249 @@ async fn sec_38_wrong_passwords_inside_a_session_lock_the_account() -> TestResul
     }
     Ok(())
 }
+
+/// The rules for a new password also hold when it is changed while signed in.
+#[tokio::test]
+async fn a_password_change_refuses_breached_current_and_recent_passwords() -> TestResult {
+    use korgan::application::use_cases::password::ChangePasswordUseCase;
+
+    const PASSWORDS: [&str; 3] = ["First-Passw0rd!", "Second-Passw0rd!", "Third-Passw0rd!"];
+    let user_repo = Arc::new(MockUserRepository::default());
+    let hasher = Arc::new(MockPasswordHasherWrapper::new()?);
+    let hibp = Arc::new(MockHibpClient::default());
+    hibp.breached
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert("Breached-Passw0rd!".to_owned());
+    let (event_bus, _rx) = EventBus::new(100);
+    let first = hasher
+        .hash_password(&RawPassword::new(PASSWORDS[0])?)
+        .await?;
+    let mut user = User::new(EmailAddress::parse("change@example.com")?, None, first);
+    user.status = korgan::domain::entities::AccountStatus::Active;
+    user_repo.create(&user).await?;
+    let change_password = ChangePasswordUseCase::new(
+        user_repo.clone(),
+        Arc::new(MockSessionRepository::default()),
+        hasher,
+        Arc::new(MockTokenStore::default()),
+        hibp,
+        event_bus,
+        5,
+    );
+    let change = |current: &str, new: &str| {
+        change_password.execute(ChangePasswordCommand {
+            user_id: user.id,
+            current_session_id: None,
+            current_password: current.to_owned(),
+            new_password: new.to_owned(),
+            ip_address: None,
+            user_agent: None,
+            request_id: RequestId::new(),
+        })
+    };
+
+    change(PASSWORDS[0], PASSWORDS[1]).await?;
+    change(PASSWORDS[1], PASSWORDS[2]).await?;
+    for (new, expected) in [
+        ("Breached-Passw0rd!", "known data breach"),
+        (PASSWORDS[2], "same as your current password"),
+        (PASSWORDS[1], "last 5 passwords"),
+        (PASSWORDS[0], "last 5 passwords"),
+    ] {
+        match change(PASSWORDS[2], new).await {
+            Err(AppError::Validation(violations)) => assert!(
+                violations
+                    .iter()
+                    .any(|v| v.field == "new_password" && v.reason.contains(expected)),
+                "{violations:?}"
+            ),
+            other => return Err(format!("`{expected}` was not enforced: {other:?}").into()),
+        }
+    }
+    change(PASSWORDS[2], "Fourth-Passw0rd!").await?;
+    Ok(())
+}
+
+/// What another request did to the session between the first look and the rotation.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+    Revoked,
+    Expired,
+    Deleted,
+    ReplacedJustNow,
+    ReplacedLongAgo,
+}
+
+/// Lets a second request win between the first look at a session and its rotation.
+#[derive(Debug)]
+struct LostRace {
+    inner: Arc<MockSessionRepository>,
+    meanwhile: Meanwhile,
+}
+
+#[async_trait]
+impl SessionRepository for LostRace {
+    async fn rotate_atomic(
+        &self,
+        old_token_hash: &str,
+        _new_session: &Session,
+    ) -> Result<Option<Session>, PortError> {
+        let mut session = self
+            .inner
+            .find_by_token_hash(old_token_hash)
+            .await?
+            .ok_or_else(|| PortError::database("session missing"))?;
+        match self.meanwhile {
+            Meanwhile::Revoked => session.revoke("logout", Utc::now()),
+            Meanwhile::Expired => session.expires_at = Utc::now() - chrono::Duration::seconds(1),
+            Meanwhile::Deleted => {
+                self.inner
+                    .by_token_hash
+                    .lock()
+                    .map_err(|e| PortError::database(e.to_string()))?
+                    .clear();
+            }
+            Meanwhile::ReplacedJustNow | Meanwhile::ReplacedLongAgo => {
+                let age = i64::from(matches!(self.meanwhile, Meanwhile::ReplacedLongAgo)) * 5;
+                session.is_replaced = true;
+                session.last_active_at = Utc::now() - chrono::Duration::minutes(age);
+            }
+        }
+        self.inner.update(&session).await?;
+        Ok(None)
+    }
+
+    async fn create(&self, session: &Session) -> Result<(), PortError> {
+        self.inner.create(session).await
+    }
+    async fn find_by_id(&self, id: &SessionId) -> Result<Option<Session>, PortError> {
+        self.inner.find_by_id(id).await
+    }
+    async fn find_by_token_hash(&self, token_hash: &str) -> Result<Option<Session>, PortError> {
+        self.inner.find_by_token_hash(token_hash).await
+    }
+    async fn list_by_user_id(
+        &self,
+        user_id: &UserId,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<Session>, PortError> {
+        self.inner.list_by_user_id(user_id, limit, offset).await
+    }
+    async fn update(&self, session: &Session) -> Result<(), PortError> {
+        self.inner.update(session).await
+    }
+    async fn revoke_by_id_and_user_id(
+        &self,
+        id: &SessionId,
+        user_id: &UserId,
+        reason: &str,
+    ) -> Result<Option<SessionId>, PortError> {
+        self.inner
+            .revoke_by_id_and_user_id(id, user_id, reason)
+            .await
+    }
+    async fn revoke_family(
+        &self,
+        family_id: &TokenFamilyId,
+        reason: &str,
+    ) -> Result<Vec<SessionId>, PortError> {
+        self.inner.revoke_family(family_id, reason).await
+    }
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &UserId,
+        except_session: Option<&SessionId>,
+        reason: &str,
+    ) -> Result<Vec<SessionId>, PortError> {
+        self.inner
+            .revoke_all_user_sessions(user_id, except_session, reason)
+            .await
+    }
+    async fn purge_expired(&self, max_purge: u32) -> Result<u64, PortError> {
+        self.inner.purge_expired(max_purge).await
+    }
+}
+
+/// A refresh that loses the race must look again: only a replacement long ago is a stolen
+/// token, and only then the whole family ends.
+#[tokio::test]
+async fn a_refresh_that_loses_the_race_judges_the_new_state() -> TestResult {
+    for meanwhile in [
+        Meanwhile::Revoked,
+        Meanwhile::Expired,
+        Meanwhile::Deleted,
+        Meanwhile::ReplacedJustNow,
+        Meanwhile::ReplacedLongAgo,
+    ] {
+        let inner = Arc::new(MockSessionRepository::default());
+        let user_repo = Arc::new(MockUserRepository::default());
+        let mut user = User::new(EmailAddress::parse("race@example.com")?, None, None);
+        user.status = korgan::domain::entities::AccountStatus::Active;
+        user_repo.create(&user).await?;
+        let session = Session::new(
+            user.id,
+            token_utils::hash_token("raced-token"),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            None,
+            None,
+            chrono::Duration::days(7),
+        );
+        let mut sibling = session.clone();
+        sibling.id = SessionId::new();
+        sibling.refresh_token_hash = "sibling".to_owned();
+        inner.create(&session).await?;
+        inner.create(&sibling).await?;
+        let (event_bus, _rx) = EventBus::new(100);
+        let refresh = RefreshSessionUseCase::new(
+            Arc::new(LostRace {
+                inner: inner.clone(),
+                meanwhile,
+            }),
+            user_repo,
+            Arc::new(MockTokenSigner),
+            Arc::new(MockTokenStore::default()),
+            event_bus,
+            Duration::from_secs(900),
+            Duration::from_secs(86400),
+            "https://api.iam.dev".to_owned(),
+            "api".to_owned(),
+        );
+        let result = refresh
+            .execute(RefreshTokenCommand {
+                refresh_token: "raced-token".to_owned(),
+                ip_address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                user_agent: None,
+                request_id: RequestId::new(),
+            })
+            .await;
+        let as_expected = matches!(
+            (meanwhile, &result),
+            (
+                Meanwhile::Revoked | Meanwhile::Deleted,
+                Err(AppError::TokenInvalid)
+            ) | (Meanwhile::Expired, Err(AppError::TokenExpired))
+                | (
+                    Meanwhile::ReplacedJustNow,
+                    Err(AppError::ConcurrentRefresh { .. })
+                )
+                | (
+                    Meanwhile::ReplacedLongAgo,
+                    Err(AppError::TokenReuseDetected)
+                )
+        );
+        assert!(as_expected, "{meanwhile:?}: {result:?}");
+        let family_ended = inner
+            .find_by_id(&sibling.id)
+            .await?
+            .ok_or("sibling missing")?
+            .is_revoked();
+        assert_eq!(
+            family_ended,
+            matches!(meanwhile, Meanwhile::ReplacedLongAgo),
+            "{meanwhile:?}"
+        );
+    }
+    Ok(())
+}
