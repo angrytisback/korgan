@@ -201,6 +201,10 @@ fn values_come_out_as_they_went_in() -> TestResult {
     let email = EmailAddress::parse(" Ada@Example.com ")?;
     assert_eq!(email.to_string(), "ada@example.com");
     assert_eq!(email.into_inner(), "ada@example.com");
+    for owned in ["Ada@Example.com", " Ada@Example.com\n"] {
+        let email = EmailAddress::from_string(owned.to_owned())?;
+        assert_eq!(email.as_ref(), "ada@example.com");
+    }
     let name = Username::from_string(" Ada_1 ".to_owned())?;
     assert_eq!(
         (name.as_ref(), name.to_string().as_str()),
