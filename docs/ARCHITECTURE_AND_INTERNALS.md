@@ -279,7 +279,7 @@ Rules that keep this correct:
 - Races are decided by the database: conditional updates (`set_status_if`, `rotate_atomic`), unique indexes, and advisory locks for the audit chain and the first administrator.
 - Secrets are kept in types that wipe their memory when dropped and print `[REDACTED]`.
 
-[`LOAD_TESTING.md`](LOAD_TESTING.md) has the measurements and how to repeat them. On its test machine, one instance handled about 360 logins per second, limited by Argon2id, and about 20,000 requests per second for the public keys.
+[`LOAD_TESTING.md`](LOAD_TESTING.md) has the measurements and how to repeat them. On its test machine, one instance handled 325 to 363 logins per second in different builds, limited by Argon2id, and 18,900 to 20,400 requests per second for the public keys.
 
 ## 7. Errors
 
