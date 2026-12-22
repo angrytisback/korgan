@@ -74,7 +74,7 @@ Your page must be on the same site as Korgan and listed in `server.cors_allowed_
 Without `X-Client-Type: web`, the tokens are in the answer and no cookies are set:
 
 ```bash
-curl -X POST https://id.example.com/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"correct horse battery staple","device_name":"Ada phone"}'
+curl -X POST https://id.example.com/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"seven quiet lanterns drift north","device_name":"Ada phone"}'
 ```
 
 ```json

@@ -51,7 +51,7 @@ regexes = [
 description = "Login command in the user guide: an example.com address with an example password."
 regexTarget = "line"
 regexes = [
-  '''"email":"ada@example\.com","password":"correct horse battery staple"''',
+  '''"email":"ada@example\.com","password":"(correct horse battery staple|seven quiet lanterns drift north)"''',
 ]
 
 [[allowlists]]

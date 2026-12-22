@@ -113,7 +113,7 @@ curl http://localhost:8080/health/ready
 **2. Register a user.**
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"correct horse battery staple"}'
+curl -X POST http://localhost:8080/api/v1/auth/register -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"seven quiet lanterns drift north"}'
 ```
 
 **3. Confirm the address.** Open the mail catcher at `http://localhost:8025` and copy the text after `token=` from the message. The link itself answers `404`, because the page behind it is [yours to build](#e-mail-links-need-two-pages-of-yours).
@@ -125,7 +125,7 @@ curl -X POST http://localhost:8080/api/v1/auth/verify-email -H 'Content-Type: ap
 **4. Log in.** Before the address is confirmed, this fails with `401`.
 
 ```bash
-curl -X POST http://localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"correct horse battery staple"}'
+curl -X POST http://localhost:8080/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"ada@example.com","password":"seven quiet lanterns drift north"}'
 ```
 
 **5. Use the token.** Put the `access_token` from the answer into this call:
