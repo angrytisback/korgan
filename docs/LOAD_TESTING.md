@@ -39,6 +39,20 @@ channel was permanently full and `try_send` silently discarded the rest.
 The login latency is dominated by Argon2 (≈ 85 ms), which hides the cost of the
 audit write; section 2 isolates it.
 
+### Current release build
+
+`v0.26.3` with the changes listed under *Unreleased* in the changelog, same machine and setup, 100 users, one run per scenario:
+
+| Scenario | Result |
+| :--- | ---: |
+| `POST /auth/login`, 15 s, 32 concurrent | 325 req/s, p50 95 ms, p95 135 ms, p99 157 ms |
+| successful logins / `login_success` audit rows | 4 911 / 4 911 |
+| `GET /.well-known/jwks.json`, 6 s, 64 concurrent | 18 875 req/s, p50 3.4 ms, p99 4.8 ms |
+| resident memory, idle / peak while migrating | 18 MiB / 28 MiB |
+| peak memory with 32 concurrent logins, published musl image `v0.26.2` | 325 MiB, 10 MiB three seconds later |
+| same load, glibc build with default settings | 630 to 810 MiB, 380 to 700 MiB kept |
+| same load, glibc build with `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=1048576` | 331 MiB, 20 MiB kept |
+
 ## 2. Database micro-benchmark (audit paths)
 
 `tests/real_db.rs::bench_audit_paths` (debug-built test, real PostgreSQL 17 in
@@ -97,6 +111,6 @@ docker exec kg-pg psql -U korgan -d korgan_load \
 ## 4. Not measured
 
 * Multi-replica behaviour under load (correctness with two replicas is covered by `two_replicas_drain_one_outbox_...` in `tests/real_db.rs`).
-* Sustained multi-hour soak, memory growth, connection-pool saturation behaviour.
+* Sustained multi-hour soak, memory growth over hours, connection-pool saturation behaviour.
 * Production-like PostgreSQL (replication, remote storage) and network latency.
 * Variance between runs (one run per scenario).

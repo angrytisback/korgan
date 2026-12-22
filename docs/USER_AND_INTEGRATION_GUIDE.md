@@ -29,7 +29,7 @@ The [glossary](GLOSSARY.md) explains terms such as passkey, refresh token and st
 | Operating system | Linux on x86-64 or ARM64. Other systems can run the container image |
 | PostgreSQL | 17 is tested |
 | Redis | Valkey 8 is tested. Redis from 6.2 on has all commands Korgan uses |
-| Memory | About 20 MB idle, plus 19 MiB for every password hash computed at the same time |
+| Memory | About 20 MB idle, plus 19 MiB for every password hash computed at the same time. With the default limit of 16 hashes, plan for 350 MiB |
 | Mail | An SMTP relay or a Resend account, for production |
 | Browser | One that accepts `Secure` cookies from your address. Production needs HTTPS |
 
@@ -70,6 +70,8 @@ cd korgan && SQLX_OFFLINE=true cargo build --locked --release
 ```
 
 The program is then at `target/release/korgan`. macOS and Windows are not tested; use the container there.
+
+A program built this way uses the memory manager of your system (glibc). It returns the memory of a burst of logins late or not at all: with 32 parallel logins, tests showed a peak of 630 to 810 MiB, and 380 to 700 MiB stayed in use. Set `GLIBC_TUNABLES=glibc.malloc.mmap_threshold=1048576` in its environment. The peak is then 330 MiB, and the use falls back to about 20 MiB. The container image and the prebuilt programs return the memory by themselves.
 
 ### As a systemd service
 

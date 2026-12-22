@@ -267,7 +267,7 @@ A refresh creates a new `current` session in the same family. The family ends `a
 |---|---|---|
 | Requests in progress | `server.max_concurrent_requests` | More work than the machine can finish is refused early |
 | Open connections | `server.max_open_connections` | Keeps file descriptors for the pools |
-| Argon2id | `crypto.argon2_max_concurrency`, plus 32 waiting for at most 3 seconds | One hash needs 19 MiB; this bounds the total |
+| Argon2id | `crypto.argon2_max_concurrency`, plus 32 waiting for at most 3 seconds | One hash needs 19 MiB; this bounds the total. A glibc build can hold more, see [From source](USER_AND_INTEGRATION_GUIDE.md#from-source) |
 | E-mails | 8 at once, 256 waiting | A slow mail server cannot use up memory |
 | Event queue | `workers.event_queue_capacity` | Bounded; losses are counted |
 
