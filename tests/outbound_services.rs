@@ -162,10 +162,13 @@ fn an_unusable_sender_address_is_refused_at_start() {
     assert!(error.is_some_and(|e| e.contains("invalid sender address")));
 }
 
+/// Path, status and body of one answer.
+type Answer = (&'static str, u16, String);
+/// The answers of a server and the text the resulting error must contain.
+type Case<'a> = (&'a [Answer], &'a str);
+
 /// Answers each path with a fixed status and body.
-async fn web_server(
-    answers: &[(&'static str, u16, String)],
-) -> Result<String, Box<dyn std::error::Error>> {
+async fn web_server(answers: &[Answer]) -> Result<String, Box<dyn std::error::Error>> {
     let answers: Arc<HashMap<_, _>> = Arc::new(
         answers
             .iter()
@@ -217,7 +220,7 @@ fn token() -> String {
 async fn github_failures_become_errors_without_secrets() -> TestResult {
     let user = r#"{"id":7,"login":"ada","name":null,"email":"public@example.com"}"#.to_owned();
     let unverified = r#"[{"email":"ada@example.com","primary":true,"verified":false}]"#.to_owned();
-    let cases: [(&[(&'static str, u16, String)], &str); 8] = [
+    let cases: [Case<'_>; 8] = [
         (
             &[("/token", 500, "down".into())],
             "token exchange error (500",
@@ -287,7 +290,7 @@ async fn github_failures_become_errors_without_secrets() -> TestResult {
 
 #[tokio::test]
 async fn google_failures_become_errors_without_secrets() -> TestResult {
-    let cases: [(&[(&'static str, u16, String)], &str); 5] = [
+    let cases: [Case<'_>; 5] = [
         (
             &[("/token", 400, "bad".into())],
             "token exchange error (400",

@@ -154,7 +154,7 @@ fn commands_and_results_hide_their_secrets() {
             &AuthTokensResult {
                 access_token: secret(),
                 refresh_token: secret(),
-                token_type: "Bearer".into(),
+                token_type: "Bearer",
                 expires_in: 900,
                 session_id: SessionId::new(),
             },
