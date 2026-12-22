@@ -56,7 +56,7 @@ services:
   korgan:
     image: ghcr.io/angrytisback/korgan:latest
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       DATABASE_URL: postgres://korgan:change-me@postgres:5432/korgan
       REDIS_URL: redis://valkey:6379
@@ -97,7 +97,7 @@ services:
   mailpit:
     image: axllent/mailpit
     ports:
-      - "8025:8025"
+      - "127.0.0.1:8025:8025"
 
 volumes:
   pgdata:

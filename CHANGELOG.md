@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo-deny`.
 
 ### Fixed
+- The example container setups publish their ports on `127.0.0.1` only. Before, the development
+  PostgreSQL, Valkey and Mailpit could be reached from the network.
 - Stopping no longer sends queued e-mails one after the other without a time limit. Audit entries are
   written first, the e-mails go out in parallel for at most 15 seconds, and unsent ones are counted
   in `korgan_events_dropped_total{kind="mail",reason="shutdown"}`.

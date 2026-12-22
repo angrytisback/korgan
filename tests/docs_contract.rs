@@ -275,3 +275,29 @@ fn every_command_is_in_the_user_guide() -> TestResult {
     }
     Ok(())
 }
+
+/// Development passwords and caught e-mails must not be reachable from the network: a port
+/// published by Docker without an address is open on every interface, past most firewalls.
+#[test]
+fn example_containers_are_reachable_from_this_machine_only() {
+    let files = [
+        include_str!("../docker-compose.yml"),
+        include_str!("../README.md"),
+    ];
+    for file in files {
+        let published: Vec<&str> = file
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| *line != "ports:")
+            .filter_map(|line| line.strip_prefix("- \"")?.split('"').next())
+            .filter(|value| value.ends_with(|c: char| c.is_ascii_digit()) && value.contains(':'))
+            .collect();
+        assert!(!published.is_empty());
+        for port in published {
+            assert!(
+                port.starts_with("127.0.0.1:"),
+                "{port} is open to the network"
+            );
+        }
+    }
+}
