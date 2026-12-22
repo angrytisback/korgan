@@ -240,18 +240,6 @@ fn build_auth_use_cases(
             .with_notice_limit(ports.rate_limiter.clone(), rate_limit.register_max_requests);
     }
 
-    let login_config = LoginConfig {
-        max_failed_attempts: auth.max_failed_login_attempts,
-        lockout_duration: Duration::from_secs(auth.lockout_duration_secs),
-        rate_limit_window: Duration::from_secs(ports.settings.rate_limit.window_secs),
-        max_attempts_per_ip: ports.settings.rate_limit.login_max_requests,
-        access_token_ttl: Duration::from_secs(auth.access_token_ttl_secs),
-        refresh_token_ttl: Duration::from_secs(auth.refresh_token_ttl_secs),
-        mfa_ticket_ttl: Duration::from_secs(auth.mfa_challenge_ttl_secs),
-        jwt_issuer: auth.issuer.clone().into(),
-        jwt_audience: auth.audience.clone().into(),
-    };
-
     let login = LoginUseCase::new(
         ports.user_repo.clone(),
         ports.session_repo.clone(),
@@ -260,7 +248,7 @@ fn build_auth_use_cases(
         ports.token_store.clone(),
         ports.rate_limiter.clone(),
         event_bus.clone(),
-        login_config,
+        login_config(ports.settings),
     );
 
     let refresh_session = RefreshSessionUseCase::new(
@@ -761,6 +749,26 @@ impl AppState {
     }
 }
 
+/// Limits and lifetimes of the password login, taken from the settings.
+fn login_config(settings: &Settings) -> LoginConfig {
+    let auth = &settings.auth;
+    LoginConfig {
+        max_failed_attempts: auth.max_failed_login_attempts,
+        lockout_duration: Duration::from_secs(auth.lockout_duration_secs),
+        rate_limit_window: Duration::from_secs(settings.rate_limit.window_secs),
+        max_attempts_per_ip: if settings.rate_limit.enabled {
+            settings.rate_limit.login_max_requests
+        } else {
+            0
+        },
+        access_token_ttl: Duration::from_secs(auth.access_token_ttl_secs),
+        refresh_token_ttl: Duration::from_secs(auth.refresh_token_ttl_secs),
+        mfa_ticket_ttl: Duration::from_secs(auth.mfa_challenge_ttl_secs),
+        jwt_issuer: auth.issuer.clone().into(),
+        jwt_audience: auth.audience.clone().into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -771,5 +779,27 @@ mod tests {
             std::mem::size_of::<AppState>(),
             std::mem::size_of::<Arc<AppStateInner>>()
         );
+    }
+
+    #[test]
+    fn the_rate_limit_switch_also_covers_the_login() -> Result<(), Box<dyn std::error::Error>> {
+        let settings = |enabled: &str| {
+            Settings::load_from_env(
+                [
+                    ("DATABASE_URL", "postgres://u:p@127.0.0.1:1/none"),
+                    ("REDIS_URL", "redis://127.0.0.1:1"),
+                    ("KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM", "-----BEGIN PRIVATE KEY-----\\nMC4CAQAwBQYDK2VwBCIEIGmqS8Rrsu1ezj6/r3jUR68wWBl0WT1xiexK/QbsuPjc\\n-----END PRIVATE KEY-----"),
+                    ("KORGAN__CRYPTO__AES_MASTER_KEY", "HuMTHVAWMNzc/x36rXRpA73/uCnapkiU78sPinUPZz4="),
+                    ("KORGAN__RATE_LIMIT__LOGIN_MAX_REQUESTS", "7"),
+                    ("KORGAN__RATE_LIMIT__ENABLED", enabled),
+                ]
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .into(),
+            )
+        };
+        assert_eq!(login_config(&settings("true")?).max_attempts_per_ip, 7);
+        // Zero means "no limit" to the use case.
+        assert_eq!(login_config(&settings("false")?).max_attempts_per_ip, 0);
+        Ok(())
     }
 }
