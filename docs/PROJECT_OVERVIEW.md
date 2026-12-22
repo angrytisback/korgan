@@ -1,6 +1,6 @@
 # Korgan — Project Overview, Architecture Flows & Invariants
 
-> Canonical cold-start guide for **korgan** (`v0.26.3`, `AGPL-3.0-only`, Rust `2024`, MSRV `1.94`).
+> Canonical cold-start guide for **korgan** (`v0.27.0`, `AGPL-3.0-only`, Rust `2024`, MSRV `1.94`).
 > Use this alongside [docs/CODEBASE_MAP.md](CODEBASE_MAP.md) (file/symbol/route/schema atlas), [ARCHITECTURE.md](../ARCHITECTURE.md), and [docs/adr/README.md](adr/README.md) (`0001`–`0013`).
 
 ---
@@ -96,7 +96,7 @@ flowchart TD
 
 ## 3. Development & Verification Commands
 
-These are the release gates; every command must pass before a change lands. Recorded outcomes are for `v0.26.3`:
+These are the release gates; every command must pass before a change lands. Recorded outcomes are for `v0.27.0`:
 
 | Purpose | Exact Command | Expected Outcome |
 |---|---|---|

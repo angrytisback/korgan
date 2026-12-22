@@ -6,37 +6,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-22
+
+### Upgrade notes
+No database migration is required, and Redis keys are unchanged. Check these points before you upgrade:
+
+- **Production start.** Korgan refuses to start in production when PostgreSQL or Redis on another host
+  is reached without TLS, or while `hibp.fail_open` is `true`, which is the default. Set
+  `KORGAN__HIBP__FAIL_OPEN=false`, use `sslmode=require` or stricter and `rediss://`, or set
+  `database.allow_insecure_transport` and `redis.allow_insecure_transport` for an isolated network.
+- **Breached-password check.** With `hibp.fail_open = false`, a lookup that takes longer than
+  `hibp.timeout_secs` (default 3 seconds) makes the request fail. Raise the value on a slow line.
+- **Clients of login and registration.** A refused login is always `401`, and a valid registration with a
+  free username is always `201`, without `user_id`. Do not derive the state of an account from the answer.
+- **Clients of `PATCH /users/me`.** Leaving `username` out no longer deletes it; send `null` for that.
+- **Scripts that call `korgan bootstrap`.** Pass the password on standard input, not as `--password`.
+- **Sessions.** Logins older than 90 days (`auth.session_max_lifetime_secs`) must sign in again.
+- **`auth.max_failed_login_attempts`.** Values above 32767 are refused at start.
+
+### Added
+- New RED metrics: `korgan_http_requests_total{method,route,status}` and the histogram
+  `korgan_http_request_duration_seconds{method,route}` (bounded cardinality: route templates only),
+  documented in `docs/INFRASTRUCTURE.md`.
+- Settings `server.max_open_connections`, `auth.session_max_lifetime_secs`,
+  `database.allow_insecure_transport` and `redis.allow_insecure_transport`, described under *Security*.
+- A user and integration guide, a reference of every setting, an API reference, a description of the
+  internals and a glossary. Tests compare the references with the program.
+- Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
+  tests that need PostgreSQL and Redis, against throwaway local containers.
+
 ### Changed
 - `auth.max_failed_login_attempts` is now validated against the persisted `smallint` counter
   (maximum 32767). Larger values were previously clamped silently.
 - `Ed25519JwtService::new` now returns `Result` (the cached JWT header is built fallibly instead of
   falling back to an empty string); `from_pkcs8_pem` and `generate` are unchanged.
-
 - **Behaviour change:** authentication lookups (session, user, step-up passkey list) that fail
   because PostgreSQL is unavailable now answer `503 Service Unavailable`, consistent with the Redis
   blacklist check, instead of `500 Internal Server Error`.
 - **Upgrade note:** `hibp.fail_open = true` is now rejected at startup when `server.environment` is
   `production` (the shipped default is `true`). Set `KORGAN__HIBP__FAIL_OPEN=false` before upgrading.
-
 - Authenticated requests resolve the session and its owning user in a single PostgreSQL round trip
   (`SessionRepository::find_with_owner`, ADR 0012). Behaviour is unchanged; the lookup measured about
   2.3× faster than the two queries on a local database.
 - `RedisTokenStore::set_tokens_batch` rejects an out-of-range TTL before queueing anything, so the
   MULTI/EXEC batch is all-or-nothing (a rejected command inside EXEC used to leave its siblings written).
-
 - Transient PostgreSQL failures (pool exhausted or closed, I/O errors, deadlock, serialization
   failure, statement timeout, server shutting down, too many connections) now surface as
   `503 Service Unavailable` instead of `500`; the five copies of `map_sqlx_error` are one module.
   The audit repository now also maps a unique violation to a conflict like the others.
 - Offset-paginated and history queries order by `id` as a tie-breaker, so rows sharing a
   `created_at` (bulk imports) are never repeated or skipped across pages.
-- New RED metrics: `korgan_http_requests_total{method,route,status}` and the histogram
-  `korgan_http_request_duration_seconds{method,route}` (bounded cardinality: route templates only),
-  documented in `docs/INFRASTRUCTURE.md`.
 - Every token-store (Redis) key is built by one registry, `ports::cache_keys` (ADR 0013); the key
   formats are unchanged and pinned by a test, so no migration is needed.
-- Developer tooling: `make test-real` (`scripts/test-real.sh`) runs the whole suite, including the
-  tests that need PostgreSQL and Redis, against throwaway local containers.
+- The container tag `latest` no longer moves to a pre-release version.
 - Internal: the binary entry point and the retention GC purge are split into smaller functions
   without behaviour changes.
 
@@ -61,8 +83,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that asks for a recent passkey login.
 - A passkey ceremony may take 5 minutes on both sides. The browser was told 5 minutes while the
   server dropped the challenge after 2.
-- `GET /auth/oauth/{provider}/url` answers `403` when Google or GitHub is not enabled, like Apple. It
-  used to return `200` with a placeholder address.
+- `GET /auth/oauth/{provider}/url` answers `403` when the provider is not enabled. It used to return
+  `200` with a placeholder address.
 - The `__Host-oauth_state` cookie lives 10 minutes, as long as the state it belongs to (was 5).
 - `PATCH /users/me` without a `username` field leaves the username alone. It used to delete it; send
   `"username": null` for that.
@@ -83,9 +105,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `errors` list that such an answer does not have.
 - Cache failures while recording a TOTP enrolment code in the replay guard, and while superseding a
   previous password-reset token, are now logged instead of being discarded silently.
-- `make test-real` failed with "Permission denied": `scripts/test-real.sh` is now executable.
 
 ### Security
+- A passkey login whose signature counter does not advance, for example with a copied key, is refused at
+  once. The refusal used to block on its own database transaction and hold a connection.
+- When a sign-in with Google, GitHub or Apple takes over an unverified account with the same address,
+  activation, session revocation, linking and the audit entry are now one transaction.
 - **Breaking change:** `POST /auth/login` answers every refused login with the same `401
   AUTH_INVALID_CREDENTIALS`. Locked, unverified, suspended and pending-deletion accounts used to get
   `403`; the audit log keeps the actual reason.
@@ -134,7 +159,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Debug` output of the OAuth URL, OAuth callback, refresh-token and WebSocket-ticket payloads is
   redacted.
 - `serde_json` 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650, which failed the scheduled
-  dependency audit. `http` 1.6.0 and `lettre` 0.11.25 are updated alongside.
+  dependency audit. `http` 1.6.0 and `lettre` 0.11.26 are updated alongside.
 - `metrics` 0.25 and `metrics-exporter-prometheus` 0.19 are upgraded together (the exporter
   implements the `metrics` recorder trait, so bumping one alone splits the recorder). A test pins
   the bucketed request-duration histogram.
@@ -142,6 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI actions (`taiki-e/install-action` 2.90.13, `cargo-deny-action` 2.1.5) and the `rust:alpine`
   builder image are pinned to their current digests; `deny.toml` no longer allows the unused
   `OpenSSL` licence.
+
+**Full changelog:** https://github.com/angrytisback/korgan/compare/v0.26.3...v0.27.0
 
 ## [0.26.3] - 2026-12-03
 

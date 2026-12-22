@@ -41,7 +41,7 @@ audit write; section 2 isolates it.
 
 ### Current release build
 
-`v0.26.3` with the changes listed under *Unreleased* in the changelog, same machine and setup, 100 users, one run per scenario:
+The code of `v0.27.0` shortly before its release, same machine and setup, 100 users, one run per scenario:
 
 | Scenario | Result |
 | :--- | ---: |

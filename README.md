@@ -25,7 +25,7 @@ It has no login pages of its own and is not an OpenID Connect provider: you buil
 - **Small.** One static program of 18 MB that uses 19 MB of memory when idle.
 - **Strict in production.** It refuses to start with plain-text connections, missing secrets or disabled protections.
 
-> Measured on `v0.26.3`, x86-64 Linux release build, with PostgreSQL 17 and Valkey 8. Memory peaks at 29 MB while migrations run, and every password hash computed at the same time adds 19 MiB. [Load tests](docs/LOAD_TESTING.md) has throughput figures.
+> Measured on `v0.27.0`, x86-64 Linux release build, with PostgreSQL 17 and Valkey 8. Memory peaks at 29 MB while migrations run, and every password hash computed at the same time adds 19 MiB. [Load tests](docs/LOAD_TESTING.md) has throughput figures.
 
 ## Features
 
@@ -119,7 +119,7 @@ Prebuilt static `musl` binaries, CycloneDX SBOMs (`.cdx.json`), and `SHA256SUMS`
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify korgan-v0.26.3-x86_64-unknown-linux-musl.tar.gz --repo angrytisback/korgan
+gh attestation verify korgan-v0.27.0-x86_64-unknown-linux-musl.tar.gz --repo angrytisback/korgan
 ```
 
 ## Documentation

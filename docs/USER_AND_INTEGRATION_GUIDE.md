@@ -50,7 +50,7 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 ```bash
-tar -xzf korgan-v0.26.3-x86_64-unknown-linux-musl.tar.gz
+tar -xzf korgan-v0.27.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 ```bash
