@@ -1,8 +1,9 @@
 //! Compares the reference documentation with the program, so that a new setting, operation,
 //! error code, metric or command cannot be added without being documented.
 
+mod common;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::process::Command;
 
 use korgan::adapters::inbound::http::openapi::ApiDoc;
 use korgan::config::Settings;
@@ -239,10 +240,7 @@ fn every_metric_is_described() -> TestResult {
 #[test]
 fn every_command_is_in_the_user_guide() -> TestResult {
     let help = |args: &[&str]| -> Result<Vec<String>, Box<dyn std::error::Error>> {
-        let output = Command::new(env!("CARGO_BIN_EXE_korgan"))
-            .args(args)
-            .arg("--help")
-            .output()?;
+        let output = common::program().args(args).arg("--help").output()?;
         let text = String::from_utf8(output.stdout)?;
         Ok(text
             .lines()

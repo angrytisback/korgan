@@ -3,6 +3,8 @@
 //! The tests marked `#[ignore]` need `KORGAN_TEST_DATABASE_URL` (a server where the user may
 //! `CREATE DATABASE`) and `KORGAN_TEST_REDIS_URL`; `make test-real` provides both.
 
+mod common;
+
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -21,13 +23,13 @@ const LIMIT: Duration = Duration::from_secs(30);
 
 /// The program with a clean environment and valid settings, in a directory without `.env`.
 fn korgan(args: &[&str], database: &str, redis: &str) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_korgan"));
+    let mut command = Command::from(common::program());
     command
         .args(args)
         .current_dir(Path::new(env!("CARGO_TARGET_TMPDIR")))
         .env_clear()
-        // Lets coverage tools see the child process.
-        .envs(std::env::vars().filter(|(name, _)| name == "LLVM_PROFILE_FILE"))
+        // Lets coverage tools see the child process, and lets an emulator find its tools.
+        .envs(std::env::vars().filter(|(name, _)| name == "LLVM_PROFILE_FILE" || name == "PATH"))
         .env("DATABASE_URL", database)
         .env("REDIS_URL", redis)
         .env("KORGAN__CRYPTO__ED25519_PRIVATE_KEY_PEM", PEM)

@@ -406,9 +406,10 @@ async fn an_exhausted_pool_surfaces_as_service_unavailable_not_an_internal_error
         .admin_url
         .rsplit_once('/')
         .ok_or("admin url has no database component")?;
+    // The limit also applies to the first connection, which is slow under emulation.
     let tiny = PgPoolOptions::new()
         .max_connections(1)
-        .acquire_timeout(std::time::Duration::from_millis(200))
+        .acquire_timeout(std::time::Duration::from_secs(3))
         .connect(&format!("{base}/{}", db.name))
         .await?;
     let users = PostgresUserRepository::new(tiny.clone());

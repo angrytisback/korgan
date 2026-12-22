@@ -360,7 +360,7 @@ These behaviors are tracked as known issues (resolved items are marked **Fixed**
 
 ---
 
-## 12. Complete File Registry (269 In-Scope Tracked Files)
+## 12. Complete File Registry (270 In-Scope Tracked Files)
 
 Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.lock`, `fuzz/Cargo.lock`, and `20` `.sqlx/query-*.json` metadata files.
 
@@ -613,6 +613,7 @@ Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.
 | `tests/challenger_stress_concurrency_ledger.rs` | Automated test suite | 30-way refresh CAS race, 9s/11s grace boundary, 100-task audit chain concurrency | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/cli_audit_verify.rs` | Automated test suite | CLI audit verify, bootstrap & user unlock tests | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/config_rules.rs` | Every start-up rule at its boundary | Tables of accepted and refused settings, development and production | `src/config/validate.rs`, `src/config/mod.rs` | Add a row for every new rule: last accepted and first refused value |
+| `tests/common/mod.rs` | Shared code of the integration tests | `program()` starts the compiled program, through the runner of the target when it is emulated | `tests/program.rs`, `tests/docs_contract.rs`, `Cross.toml` | Start the program only through this function, otherwise `make test-arm64` fails |
 | `tests/docs_contract.rs` | Compares the reference docs with the program | Settings, defaults, env template, operations, error codes, metrics, commands | `docs/*.md`, `.env.example`, `config/default.toml`, `src/adapters/inbound/http/openapi.rs` | Fix the documentation, not the test, when it fails |
 | `tests/domain_rules.rs` | Boundaries and state changes of the domain types | Lock and session end, stored names, length limits, audit hash built independently | `src/domain/**` | Stored names are data formats: do not change the expected texts |
 | `tests/e2e_admin.rs` | Automated test suite | E2E HTTP RBAC & admin list/ban/unban flow | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
