@@ -53,3 +53,9 @@ regexTarget = "line"
 regexes = [
   '''"email":"ada@example\.com","password":"correct horse battery staple"''',
 ]
+
+[[allowlists]]
+description = "Throw-away AES-256 key used only by tests (src/**/#[cfg(test)] and tests/). It protects nothing."
+regexes = [
+  '''^HuMTHVAWMNzc/x36rXRpA73/uCnapkiU78sPinUPZz4=$''',
+]
