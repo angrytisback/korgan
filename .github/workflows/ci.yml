@@ -137,5 +137,11 @@ jobs:
           # Tests use random per-test key prefixes and touch nothing else.
           KORGAN_TEST_REDIS_URL: redis://localhost:6379
 
+      - name: Run the program itself (start, commands, clean stop)
+        run: cargo test --locked --test program -- --ignored
+        env:
+          KORGAN_TEST_DATABASE_URL: postgres://iam:iam_dev_password@localhost:5432/postgres
+          KORGAN_TEST_REDIS_URL: redis://localhost:6379
+
       - name: Run documentation tests
         run: cargo test --locked --doc

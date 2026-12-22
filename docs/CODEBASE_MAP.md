@@ -76,7 +76,7 @@ src/
         └── redis/                   # rate_limiter.rs (SLIDING_WINDOW_LUA), token_store.rs (GETDEL / MULTI-EXEC)
 
 migrations/                          # 0001..0011 embedded SQLx migrations
-tests/                               # 28 integration/E2E/hardening/challenger/live-infra/documentation test suites
+tests/                               # 29 integration/E2E/hardening/challenger/live-infra/documentation test suites
 fuzz/                                # 5 libFuzzer targets: base32_roundtrip, client_metadata, jwt_verify, pending_totp_open, value_objects
 scripts/                             # check_boundaries.py, test-real.sh, loadtest.py
 config/                              # default.toml (compile-time embedded), nginx/korgan.conf
@@ -360,7 +360,7 @@ These behaviors are tracked as known issues (resolved items are marked **Fixed**
 
 ---
 
-## 12. Complete File Registry (266 In-Scope Tracked Files)
+## 12. Complete File Registry (267 In-Scope Tracked Files)
 
 Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.lock`, `fuzz/Cargo.lock`, and `20` `.sqlx/query-*.json` metadata files.
 
@@ -626,6 +626,7 @@ Excluded from line-by-line registry (`22` tracked generated/lock files): `Cargo.
 | `tests/http_api.rs` | Automated test suite | In-memory HTTP API suite: dual-mode cookies/Bearer, channel matrix, XFF spoofing, rate limits, JWT iss/aud | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/http_foundation.rs` | Automated test suite | korgan::build_app foundation tests: probes, RFC 9457 404/405/413, x-request-id, headers, /docs, /metrics gating | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
 | `tests/phase2_hardening.rs` | Automated test suite | StepUpUser, shielded, RetentionGcWorker, RLIMIT_CORE=0, 64KB HTTP cap, audit races | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |
+| `tests/program.rs` | Runs the compiled program | Exit codes and messages; with live stores: bootstrap, serve, metrics port, `SIGTERM`, unlock, tampered audit chain | `src/main.rs`, `src/adapters/inbound/cli/*`, `.github/workflows/ci.yml`, `scripts/test-real.sh` | Child processes start with a clean environment; expected texts are quoted in the user guide |
 | `tests/real_db.rs` | Automated test suite | 15 #[ignore] live PostgreSQL 17 tests & benchmarks (TestDb throwaway DBs) | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | `#[ignore]`d by default — run via `make test-real` (`scripts/test-real.sh`) |
 | `tests/real_redis.rs` | Automated test suite | 6 #[ignore] live Redis/Valkey tests (burst, sliding window, GETDEL, MULTI/EXEC) | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | `#[ignore]`d by default — run via `make test-real` (`scripts/test-real.sh`) |
 | `tests/security_deep_audit.rs` | Automated test suite | End-to-end Phase 1/2 security audit (bootstrap, WebAuthn, JWKS rotation, GDPR, Apple form_post, proxy CIDR) | `src/**`, `tests/` (`tests/real_*` coupled to `scripts/test-real.sh` & `migrations/`) | Uses in-memory test doubles or `build_app`; run under `SQLX_OFFLINE=true` |

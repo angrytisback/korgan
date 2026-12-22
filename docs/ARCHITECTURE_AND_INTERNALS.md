@@ -388,7 +388,7 @@ All records are in [`docs/adr`](adr/README.md).
 |---|---|---|
 | Unit | next to the code | nothing |
 | Use cases and HTTP with in-memory doubles | `tests/use_cases.rs`, `tests/http_api.rs`, `tests/e2e_*.rs` | nothing |
-| Real PostgreSQL and Redis | `tests/real_db.rs`, `tests/real_redis.rs` and ignored tests in others | `make test-real` starts both in containers |
+| Real PostgreSQL and Redis | `tests/real_db.rs`, `tests/real_redis.rs`, `tests/program.rs` (the compiled program) and ignored tests in others | `make test-real` starts both in containers |
 | Documentation | `tests/docs_contract.rs` | nothing |
 | Fuzzing | `fuzz/fuzz_targets` | nightly Rust and `cargo-fuzz` |
 

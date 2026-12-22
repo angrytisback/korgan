@@ -94,6 +94,7 @@ fn both_base_configurations_are_valid() -> TestResult {
 
 #[test]
 fn numbers_are_accepted_up_to_their_limits() -> TestResult {
+    let max_permits = tokio::sync::Semaphore::MAX_PERMITS.to_string();
     let ten_years = "315360000";
     accepted(
         development,
@@ -101,6 +102,7 @@ fn numbers_are_accepted_up_to_their_limits() -> TestResult {
             &[("server.request_timeout_secs", "86400")],
             &[("server.shutdown_grace_secs", "86400")],
             &[("server.max_open_connections", "1")],
+            &[("server.max_open_connections", &max_permits)],
             &[
                 ("database.min_connections", "7"),
                 ("database.max_connections", "7"),
@@ -485,6 +487,12 @@ fn enabled_oauth_providers_need_their_settings() -> TestResult {
             row.push((changed.as_str(), value));
             refused(development, &[(&row, changed)])?;
         }
+        let mut blank = complete.to_vec();
+        blank.push((uri.as_str(), " "));
+        refused(
+            development,
+            &[(&blank, &format!("{uri} must not be empty"))],
+        )?;
         let mut plain = complete.to_vec();
         plain.push((uri.as_str(), "http://id.example.com/callback"));
         refused(production, &[(&plain, &format!("{uri} must use https"))])?;
@@ -517,7 +525,21 @@ fn enabled_apple_sign_in_needs_its_settings() -> TestResult {
     refused(
         development,
         &[(&empty, "oauth.apple.private_key_pem must not be empty")],
-    )
+    )?;
+    let blank = problems(
+        development(),
+        &[
+            ("oauth.apple.enabled", "true"),
+            ("oauth.apple.redirect_uri", " "),
+        ],
+    )?;
+    assert!(
+        blank
+            .iter()
+            .any(|p| p.starts_with("oauth.apple.redirect_uri must not be empty")),
+        "{blank:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -661,8 +683,26 @@ fn lists_and_retired_keys_are_read_in_every_form() -> TestResult {
         ),
     )?;
     let from_file = load(&[("KORGAN_CONFIG_FILE", &file.to_string_lossy())]);
+    let mut wrong_types = Vec::new();
+    for wrong in [
+        "[server]\ncors_allowed_origins = 5\n",
+        "[crypto]\nprevious_ed25519_public_keys = 5\n",
+    ] {
+        std::fs::write(&file, wrong)?;
+        wrong_types.push(load(&[("KORGAN_CONFIG_FILE", &file.to_string_lossy())]));
+    }
     let blank_path = load(&[("KORGAN_CONFIG_FILE", " ")]);
     std::fs::remove_dir_all(&dir)?;
+    let messages: Vec<String> = wrong_types
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    assert_eq!(messages.len(), 2);
+    assert!(
+        messages.iter().any(|m| m.contains("a list of strings or"))
+            && messages.iter().any(|m| m.contains("a sequence of { kid")),
+        "{messages:?}"
+    );
     let from_file = from_file?;
     assert_eq!(kids(&from_file)?, ["old"]);
     assert_eq!(from_file.server.parsed_trusted_proxy_cidrs().len(), 2);

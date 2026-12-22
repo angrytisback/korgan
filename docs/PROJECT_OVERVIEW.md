@@ -136,7 +136,7 @@ The most important ones follow; [CONFIGURATION.md](CONFIGURATION.md) lists all 1
 | `KORGAN__SERVER__*` | `server.*` | `host`, `port`, `environment`, `metrics_addr`, `public_base_url`, `expose_docs`, `trusted_proxy_header`, `trusted_proxy_cidrs`, `cors_allowed_origins` |
 | `KORGAN__OAUTH__*`, `KORGAN__WEBAUTHN_*` | OAuth2 & WebAuthn aliases | Short `KORGAN__OAUTH__*` and `KORGAN__WEBAUTHN_*` aliases in `ENV_ALIASES` |
 | `SQLX_OFFLINE`, `RUST_LOG` | Build & telemetry overrides | Keep `SQLX_OFFLINE=true`; `RUST_LOG` overrides `telemetry.log_filter` |
-| `KORGAN_TEST_DATABASE_URL`, `KORGAN_TEST_REDIS_URL` | Live test containers | Used by `tests/real_db.rs`, `tests/real_redis.rs`, `tests/challenger_phase2_empirical.rs` |
+| `KORGAN_TEST_DATABASE_URL`, `KORGAN_TEST_REDIS_URL` | Live test containers | Used by `tests/real_db.rs`, `tests/real_redis.rs`, `tests/program.rs`, `tests/challenger_phase2_empirical.rs` |
 
 ### 4.2 Startup Validation Gates ([src/config/validate.rs](../src/config/validate.rs))
 

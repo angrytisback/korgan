@@ -16,6 +16,7 @@ use korgan::domain::value_objects::email::EmailAddress;
 use korgan::domain::value_objects::ids::{RequestId, UserId};
 use korgan::domain::value_objects::password::PasswordHash;
 use korgan::domain::value_objects::username::Username;
+use korgan::ports::services::AccessTokenClaims;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -134,6 +135,21 @@ fn a_session_ends_at_its_exact_time() {
     );
     let text = format!("{session:?}");
     assert!(text.contains("Session") && !text.contains("token-hash"));
+}
+
+#[test]
+fn an_access_token_ends_at_its_exact_second() -> TestResult {
+    let now = Utc::now();
+    let claims = |exp: i64| -> Result<AccessTokenClaims, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "sub": UserId::new(), "sid": Uuid::now_v7(), "role": "user", "status": "active",
+            "iss": "https://id.example.com", "aud": "app", "jti": Uuid::now_v7().to_string(),
+            "iat": 0, "nbf": 0, "auth_time": 0, "exp": exp,
+        }))
+    };
+    assert!(claims(now.timestamp())?.is_expired(now));
+    assert!(!claims(now.timestamp() + 1)?.is_expired(now));
+    Ok(())
 }
 
 #[test]
