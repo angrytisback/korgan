@@ -263,6 +263,12 @@ fn require_user_verification(user_verified: bool) -> Result<(), PortError> {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::digest::{SHA256, digest};
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
+
     use super::*;
 
     #[test]
@@ -331,6 +337,270 @@ mod tests {
             serde_json::to_string(&auth_state)?,
             serde_json::to_string(&deserialized)?
         );
+        Ok(())
+    }
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    const ORIGIN: &str = "http://localhost:8080";
+    const PRESENT: u8 = 0x01;
+    const VERIFIED: u8 = 0x04;
+    const HAS_KEY: u8 = 0x40;
+
+    /// A security key in software: one ES256 credential, no attestation.
+    struct SecurityKey {
+        key: EcdsaKeyPair,
+        id: Vec<u8>,
+        flags: u8,
+        counter: u32,
+        origin: &'static str,
+    }
+
+    impl SecurityKey {
+        fn new(id: &[u8]) -> Result<Self, Box<dyn std::error::Error>> {
+            let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
+            let random = SystemRandom::new();
+            let key = EcdsaKeyPair::generate_pkcs8(algorithm, &random)
+                .and_then(|pkcs8| {
+                    EcdsaKeyPair::from_pkcs8(algorithm, pkcs8.as_ref(), &random)
+                        .map_err(|_| ring::error::Unspecified)
+                })
+                .map_err(|_| "key generation failed")?;
+            Ok(Self {
+                key,
+                id: id.to_vec(),
+                flags: PRESENT | VERIFIED,
+                counter: 1,
+                origin: ORIGIN,
+            })
+        }
+
+        fn client_data(&self, kind: &str, challenge: &serde_json::Value) -> Vec<u8> {
+            serde_json::json!({
+                "type": kind,
+                "challenge": challenge,
+                "origin": self.origin,
+                "crossOrigin": false,
+            })
+            .to_string()
+            .into_bytes()
+        }
+
+        fn authenticator_data(&self, flags: u8) -> Vec<u8> {
+            let mut data = digest(&SHA256, b"localhost").as_ref().to_vec();
+            data.push(flags);
+            data.extend(self.counter.to_be_bytes());
+            data
+        }
+
+        /// Answers a registration challenge (`navigator.credentials.create`).
+        fn create(
+            &self,
+            options: &CreationChallengeResponse,
+        ) -> Result<RegisterPublicKeyCredential, Box<dyn std::error::Error>> {
+            let options = serde_json::to_value(options)?;
+            let point = self.key.public_key().as_ref();
+            let mut data = self.authenticator_data(self.flags | HAS_KEY);
+            data.extend([0; 16]); // authenticator model: not disclosed
+            data.extend(u16::try_from(self.id.len())?.to_be_bytes());
+            data.extend(&self.id);
+            // COSE key: {1: 2 (EC2), 3: -7 (ES256), -1: 1 (P-256), -2: x, -3: y}
+            data.extend([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 32]);
+            data.extend(&point[1..33]);
+            data.extend([0x22, 0x58, 32]);
+            data.extend(&point[33..65]);
+
+            // CBOR: {"fmt": "none", "attStmt": {}, "authData": data}
+            let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x58".to_vec();
+            attestation.push(u8::try_from(data.len())?);
+            attestation.extend(data);
+
+            let client_data =
+                self.client_data("webauthn.create", &options["publicKey"]["challenge"]);
+            Ok(serde_json::from_value(serde_json::json!({
+                "id": URL_SAFE_NO_PAD.encode(&self.id),
+                "rawId": URL_SAFE_NO_PAD.encode(&self.id),
+                "type": "public-key",
+                "response": {
+                    "attestationObject": URL_SAFE_NO_PAD.encode(attestation),
+                    "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                },
+            }))?)
+        }
+
+        /// Answers a login challenge (`navigator.credentials.get`).
+        fn get(
+            &self,
+            options: &RequestChallengeResponse,
+            user: &UserId,
+        ) -> Result<PublicKeyCredential, Box<dyn std::error::Error>> {
+            let options = serde_json::to_value(options)?;
+            let data = self.authenticator_data(self.flags);
+            let client_data = self.client_data("webauthn.get", &options["publicKey"]["challenge"]);
+            let mut signed = data.clone();
+            signed.extend(digest(&SHA256, &client_data).as_ref());
+            let signature = self
+                .key
+                .sign(&SystemRandom::new(), &signed)
+                .map_err(|_| "signing failed")?;
+            Ok(serde_json::from_value(serde_json::json!({
+                "id": URL_SAFE_NO_PAD.encode(&self.id),
+                "rawId": URL_SAFE_NO_PAD.encode(&self.id),
+                "type": "public-key",
+                "response": {
+                    "authenticatorData": URL_SAFE_NO_PAD.encode(data),
+                    "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                    "signature": URL_SAFE_NO_PAD.encode(signature),
+                    "userHandle": URL_SAFE_NO_PAD.encode(user.as_uuid().as_bytes()),
+                },
+            }))?)
+        }
+    }
+
+    /// Enrols `key` and returns the passkey as the database would hold it.
+    fn enrol(
+        adapter: &WebauthnRsAdapter,
+        key: &SecurityKey,
+        user: &UserId,
+    ) -> Result<Passkey, Box<dyn std::error::Error>> {
+        let (options, state) = adapter.start_registration(user, "ada", &[])?;
+        let passkey = adapter.finish_registration(&key.create(&options)?, &state)?;
+        assert_eq!(passkey.cred_id().as_slice(), key.id);
+        let json = serde_json::to_value(&passkey)?;
+        Ok(Passkey::new(*user, key.id.clone(), json, "key"))
+    }
+
+    fn sign_in(
+        adapter: &WebauthnRsAdapter,
+        key: &SecurityKey,
+        stored: &[Passkey],
+        user: &UserId,
+    ) -> Result<
+        Result<(AuthenticationResult, WebauthnPasskey), PortError>,
+        Box<dyn std::error::Error>,
+    > {
+        let (options, state) = adapter.start_discoverable_login()?;
+        Ok(adapter.finish_discoverable_login(&key.get(&options, user)?, state, stored))
+    }
+
+    #[test]
+    fn a_security_key_enrols_signs_in_and_is_refused_when_cloned() -> TestResult {
+        let adapter = WebauthnRsAdapter::new("localhost", ORIGIN)?;
+        let user = UserId::new();
+        let mut key = SecurityKey::new(b"credential-one-1")?;
+        let mut stored = enrol(&adapter, &key, &user)?;
+        let other = enrol(&adapter, &SecurityKey::new(b"credential-two-2")?, &user)?;
+        let mut damaged = other.clone();
+        damaged.passkey_json = serde_json::json!({ "cred": 1 });
+
+        // The matching passkey is found behind a damaged and a foreign one.
+        key.counter = 5;
+        let candidates = [damaged, other, stored.clone()];
+        let (result, updated) = sign_in(&adapter, &key, &candidates, &user)??;
+        assert!(result.user_verified());
+        assert_eq!(result.counter(), 5);
+        assert_eq!(result.cred_id().as_slice(), key.id);
+        stored.update_passkey_json(serde_json::to_value(&updated)?);
+        assert_eq!(stored.passkey_json["cred"]["counter"], 5);
+
+        // A copy of the key continues with a counter that was already seen.
+        for seen in [5, 4] {
+            key.counter = seen;
+            let refused = sign_in(&adapter, &key, std::slice::from_ref(&stored), &user)?;
+            assert!(refused.is_err(), "counter {seen} was accepted");
+        }
+        key.counter = 6;
+        assert!(sign_in(&adapter, &key, &[stored], &user)?.is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn forged_passkey_logins_are_refused() -> TestResult {
+        let adapter = WebauthnRsAdapter::new("localhost", ORIGIN)?;
+        let user = UserId::new();
+        let mut key = SecurityKey::new(b"credential-one-1")?;
+        let stored = [enrol(&adapter, &key, &user)?];
+        key.counter = 2;
+
+        let mut same_id_other_key = SecurityKey::new(&key.id)?;
+        same_id_other_key.counter = 2;
+        assert!(sign_in(&adapter, &same_id_other_key, &stored, &user)?.is_err());
+
+        let unknown = SecurityKey::new(b"credential-two-2")?;
+        assert!(matches!(
+            sign_in(&adapter, &unknown, &stored, &user)?,
+            Err(PortError::NotFound { .. })
+        ));
+
+        // An answer to one challenge does not fit another one.
+        let (options, _) = adapter.start_discoverable_login()?;
+        let (_, other_state) = adapter.start_discoverable_login()?;
+        let answer = key.get(&options, &user)?;
+        assert!(
+            adapter
+                .finish_discoverable_login(&answer, other_state, &stored)
+                .is_err()
+        );
+
+        key.flags = PRESENT;
+        assert!(sign_in(&adapter, &key, &stored, &user)?.is_err());
+        key.flags = PRESENT | VERIFIED;
+        key.origin = "https://localhost.example";
+        assert!(sign_in(&adapter, &key, &stored, &user)?.is_err());
+
+        // Only the changed properties were wrong.
+        key.origin = ORIGIN;
+        assert!(sign_in(&adapter, &key, &stored, &user)?.is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn forged_passkey_registrations_are_refused() -> TestResult {
+        let adapter = WebauthnRsAdapter::new("localhost", ORIGIN)?;
+        let user = UserId::new();
+        let mut key = SecurityKey::new(b"credential-one-1")?;
+
+        key.flags = PRESENT;
+        assert!(enrol(&adapter, &key, &user).is_err());
+        key.flags = PRESENT | VERIFIED;
+        key.origin = "https://localhost.example";
+        assert!(enrol(&adapter, &key, &user).is_err());
+        key.origin = ORIGIN;
+
+        let (options, _) = adapter.start_registration(&user, "ada", &[])?;
+        let (_, other_state) = adapter.start_registration(&user, "ada", &[])?;
+        assert!(
+            adapter
+                .finish_registration(&key.create(&options)?, &other_state)
+                .is_err()
+        );
+
+        // The browser is told which credentials exist, and a second one is refused.
+        let stored = enrol(&adapter, &key, &user)?;
+        let (options, state) = adapter.start_registration(&user, "ada", &[stored])?;
+        assert_eq!(
+            serde_json::to_value(&options)?["publicKey"]["excludeCredentials"][0]["id"],
+            URL_SAFE_NO_PAD.encode(&key.id)
+        );
+        assert!(
+            adapter
+                .finish_registration(&key.create(&options)?, &state)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_configured_origin_is_accepted_and_none_is_an_error() -> TestResult {
+        let second = "http://localhost:3000";
+        let adapter = WebauthnRsAdapter::new_with_origins("localhost", &[ORIGIN, second])?;
+        let mut key = SecurityKey::new(b"credential-one-1")?;
+        key.origin = second;
+        enrol(&adapter, &key, &UserId::new())?;
+
+        assert!(WebauthnRsAdapter::new_with_origins("localhost", &[]).is_err());
+        assert!(WebauthnRsAdapter::new_with_origins("localhost", &[ORIGIN, "no url"]).is_err());
+        assert!(WebauthnRsAdapter::new("example.com", ORIGIN).is_err());
         Ok(())
     }
 
