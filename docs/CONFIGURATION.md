@@ -203,7 +203,7 @@ In all environments, `server.trusted_proxy_cidrs` must not be empty once a clien
 |---|---|---|---|---|---|
 | `hibp.enabled` | boolean | `true` | `KORGAN__HIBP__ENABLED` | Compares new passwords with Have I Been Pwned. Only the first five characters of the SHA-1 hash leave the server. | `false` |
 | `hibp.api_url` | URL | `https://api.pwnedpasswords.com` | `KORGAN__HIBP__API_URL` | Address of the range API, for example of a mirror. | `https://api.pwnedpasswords.com` |
-| `hibp.timeout_secs` | seconds, at least 1 | `3` | `KORGAN__HIBP__TIMEOUT_SECS` | Limit for one lookup. | `2` |
+| `hibp.timeout_secs` | seconds, at least 1 | `3` | `KORGAN__HIBP__TIMEOUT_SECS` | Limit for one lookup, including the connection and the TLS handshake. | `2` |
 | `hibp.fail_open` | boolean | `true` | `KORGAN__HIBP__FAIL_OPEN` | Accepts a password when the service cannot be reached. Refused in production. | `false` |
 
 ### Rate limits

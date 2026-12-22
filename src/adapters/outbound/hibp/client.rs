@@ -68,7 +68,10 @@ impl ReqwestHibpClient {
         headers.insert("add-padding", HeaderValue::from_static("true"));
 
         let allow_http = !is_https_url(&ep);
+        // The shared builder allows 2 s for connecting. Without its own value here, a longer
+        // configured timeout would not help on a line with a slow TLS handshake.
         let client = create_hardened_client_builder(allow_http)
+            .connect_timeout(timeout)
             .timeout(timeout)
             .default_headers(headers)
             .build()
@@ -310,6 +313,32 @@ mod tests {
         server.await??;
 
         assert!(breached);
+        Ok(())
+    }
+
+    /// A peer that accepts the connection and then stays silent keeps the TLS handshake open,
+    /// so only the limit for connecting can end the lookup early.
+    #[tokio::test]
+    async fn the_configured_timeout_also_covers_a_slow_tls_handshake() -> TestResult {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("https://{}", listener.local_addr()?);
+        let password = RawPassword::new("password")?;
+
+        // One value below and one above the 2 s that the shared client allows for connecting.
+        for timeout in [Duration::from_millis(300), Duration::from_millis(2_600)] {
+            let client = ReqwestHibpClient::with_options(endpoint.as_str(), timeout, false)?;
+            let started = std::time::Instant::now();
+            let (answer, silent_peer) =
+                tokio::join!(client.is_password_breached(&password), listener.accept());
+            let elapsed = started.elapsed();
+
+            assert!(answer.is_err(), "a silent peer cannot give an answer");
+            assert!(
+                elapsed >= timeout,
+                "gave up after {elapsed:?}, configured {timeout:?}"
+            );
+            drop(silent_peer?);
+        }
         Ok(())
     }
 

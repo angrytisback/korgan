@@ -149,7 +149,7 @@ The most important ones follow; [CONFIGURATION.md](CONFIGURATION.md) lists all 1
 - **Network & Protocol Boundaries:**
   - HTTP server (`server.host` + `server.port`, default `0.0.0.0:8080`), dedicated optional metrics listener (`server.metrics_addr`), OpenAPI `/docs` + `/openapi.json` (`server.should_expose_docs()` — `true` in dev, `false` in prod).
   - PostgreSQL 17 (`run_migrations = true` applies embedded `./migrations` under advisory lock); Redis/Valkey `>= 6.2` (`GETDEL` + server-time Lua rate limiter).
-  - Outbound HTTP (`src/adapters/outbound/http_client.rs`): `TLS >= 1.2`, no redirects, `https_only` in non-test builds, `2s` connect / `5s` total timeouts, `64 KiB` response cap (`256 KiB` for HIBP range API).
+  - Outbound HTTP (`src/adapters/outbound/http_client.rs`): `TLS >= 1.2`, no redirects, `https_only` in non-test builds, `2s` connect / `5s` total timeouts (HIBP: `hibp.timeout_secs` for both), `64 KiB` response cap (`256 KiB` for HIBP range API).
 
 ---
 

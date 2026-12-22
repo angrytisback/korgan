@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo-deny`.
 
 ### Fixed
+- `hibp.timeout_secs` now also covers the connection and the TLS handshake. Before, the breached
+  password check gave up after 2 seconds of connecting, whatever the setting said.
 - `rate_limit.enabled = false` now also switches off the login limit. Before, the login alone kept
   its limit. Production is not affected: it refuses to start with the switch off.
 - The example container setups publish their ports on `127.0.0.1` only. Before, the development
